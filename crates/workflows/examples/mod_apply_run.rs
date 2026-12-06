@@ -1,25 +1,28 @@
-//! Apply a MODS.BIN to a connected X-T1 over the clean exr2-query-heap path.
+//! Apply a MODS.BIN to a connected X-T1 over the hardware-proven vtable-hook
+//! path (see [`fujimod_workflows::mod_apply_vtable`]).
 //!
 //!   mod_apply_run MODS.BIN (--dry-run | --probe | --commit) [--firmware ID]
 //!
 //! Device selection: FUJIMOD_USB_DEVICE = "<bus_id>-<port_chain hex>" (as in
 //! flash_backup). The camera must be in normal/debug mode with debug access
-//! unlocked. A mode flag is MANDATORY — nothing is written without one.
+//! unlocked. A mode flag is MANDATORY — nothing is written without one. The
+//! MODS.BIN must carry a vtable-hook execution section (built by
+//! `mods_bin_build`); its firmware addresses drive the hook.
 //!
 //!   --dry-run  Qualify, then debug-READ every word and report whether its
-//!              stock value matches `old`. NO writes. Safe preview: confirms
-//!              the camera is in the expected stock state and the query-heap
-//!              read path works.
-//!   --probe    MICRO-VALIDATION. Applies exactly ONE idempotent word (old==new)
-//!              from the file — a functional no-op — to exercise the full live
-//!              mechanics (qualify, debug write, callback-invoked cache) with
-//!              zero effect. Run this and confirm success BEFORE --commit.
-//!   --commit   Apply every patch in the file (Target::Code: full I-cache
-//!              maintenance, a safe superset for the mixed code+data set).
+//!              stock value matches `old`. NO writes. Safe preview.
+//!   --probe    MICRO-VALIDATION. Runs the full hook + stub + signature path for
+//!              exactly ONE idempotent word (old==new) — a functional no-op — to
+//!              confirm the mechanism works on this body with zero effect. Run
+//!              this and confirm success BEFORE --commit.
+//!   --commit   Apply every word patch in one stub execution (the stub does the
+//!              writes and the D-clean + I-invalidate itself, in the firmware's
+//!              CPU context — the only coherent way to patch CODE).
 //!
-//! Unverified on X-T1 hardware (see mod_apply_live): direct invocation of the
-//! cache routines without a bootstrap trampoline, and the void-status policy
-//! for cache run() calls. --probe is the first real test of both.
+//! This path does NOT invoke any firmware routine: the query-heap invoke tried
+//! before (mod_apply_live) hung the camera. Here a position-independent stub is
+//! published at a guarded vtable slot and run once by Research(0x10), exactly as
+//! tools/deploy-ram-mods.js does.
 use fujimod_catalog::ReferenceCatalog;
 use fujimod_usb::{
     connection::{self, Connection, DeviceFilter, TransferOptions},
@@ -27,8 +30,7 @@ use fujimod_usb::{
 };
 use fujimod_workflows::{
     Limits,
-    mod_apply::{self, QueryHeap, Target},
-    mod_apply_live::LiveQueryHeap,
+    mod_apply_vtable::{LiveVtable, VtableMode, apply_vtable},
     mods_bin::ModsBin,
 };
 use std::{fs, num::NonZeroU32, time::Duration};
@@ -42,6 +44,14 @@ enum Mode {
     DryRun,
     Probe,
     Commit,
+}
+
+fn label(mode: Mode) -> &'static str {
+    match mode {
+        Mode::DryRun => "dry-run",
+        Mode::Probe => "probe",
+        Mode::Commit => "commit",
+    }
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -77,15 +87,28 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         mods.payloads.len()
     );
 
+    // The vtable-hook path needs only the bulk facts (camera identity + debug
+    // access); the execution facts ride in the MODS.BIN itself.
     let selected = ReferenceCatalog::bundled()?.resolve_firmware(&firmware_id)?;
     let bulk = selected.bulk.ok_or("missing bulk facts")?;
-    let execution = selected.execution.ok_or("missing execution facts")?;
+    if mods.execution.is_none() {
+        return Err("MODS.BIN has no vtable-hook execution section (rebuild with mods_bin_build)".into());
+    }
 
     // --- Device selection (mirrors flash_backup). FUJIMOD_USB_DEVICE is an
     // optional disambiguator; with a single diagnostic camera it is not needed. ---
     let device_key = std::env::var("FUJIMOD_USB_DEVICE").ok();
-    let devices: Vec<_> = connection::discover(DeviceFilter::Diagnostic)
-        .await?
+    let all = connection::discover(DeviceFilter::Diagnostic).await?;
+    eprintln!("[discover] {} diagnostic device(s) visible:", all.len());
+    for d in &all {
+        let ports = d
+            .port_chain()
+            .iter()
+            .map(|p| format!("{p:02x}"))
+            .collect::<String>();
+        eprintln!("  {}-{ports}", d.bus_id());
+    }
+    let devices: Vec<_> = all
         .into_iter()
         .filter(|d| {
             device_key.as_ref().is_none_or(|key| {
@@ -99,7 +122,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         })
         .collect();
     if devices.len() != 1 {
-        return Err("Expected exactly one selected diagnostic camera".into());
+        return Err(format!(
+            "Expected exactly one selected diagnostic camera, found {}. \
+             If 0: close the dev-server browser tab (it holds the WebUSB claim) \
+             and confirm the X-T1 is connected in debug mode. \
+             If >1: set FUJIMOD_USB_DEVICE to one of the listed keys.",
+            devices.len()
+        )
+        .into());
     }
     let interfaces = connection::interfaces(&devices[0]).await?;
     if interfaces.len() != 1 {
@@ -116,71 +146,53 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     connection.set_tool("MODS.BIN apply".into());
     let mut session = connection.begin_session(None).await?;
+    // The X-T1 (xt1-552) debug memory path returns at most 248 data bytes per
+    // read: a 256-byte request yields a 284-byte reply (36 header + 248), which
+    // the strict decoder rejects as ReplyLength { expected: 292, actual: 284 }.
+    // 64 is the value proven on this body by the JS diagnostic scripts; the
+    // chunker splits every range (e.g. the 624-byte bulk_query_selector code
+    // check) into 64-byte reads, so nothing exceeds the camera's buffer. Writes
+    // are capped the same way so future payload writes stay within the receive
+    // buffer; the per-word patches are 4 bytes regardless.
     let limits = Limits {
         memory: DebugMemoryLimits {
-            read: NonZeroU32::new(256).unwrap(),
-            write: NonZeroU32::new(256).unwrap(),
+            read: NonZeroU32::new(64).unwrap(),
+            write: NonZeroU32::new(64).unwrap(),
         },
         configuration: NonZeroU32::new(256).unwrap(),
     };
 
-    let mut live = LiveQueryHeap::new(&mut session, &bulk, &execution, limits);
+    let mut live = LiveVtable::new(&mut session, &bulk, limits);
+    println!("[{}] qualifying (camera identity + debug access)…", label(mode));
+    live.qualify().await.map_err(|e| e.0)?;
+
+    let vtable_mode = match mode {
+        Mode::DryRun => VtableMode::DryRun,
+        Mode::Probe => VtableMode::Probe,
+        Mode::Commit => VtableMode::Commit,
+    };
+    let result = apply_vtable(&mut live, &mods, vtable_mode).await;
+
+    // Always re-verify the configuration flags, whatever the apply returned.
+    let finish = live.finish().await.map_err(|e| e.0);
+    let report = result?;
+    finish?;
 
     match mode {
-        Mode::DryRun => {
-            println!("[dry-run] qualifying (read-only)…");
-            live.qualify().await.map_err(|e| e.0)?;
-            let mut ok = 0usize;
-            let mut bad = 0usize;
-            for word in &mods.words {
-                let raw = live.read(word.address, 4).await.map_err(|e| e.0)?;
-                let found = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
-                if found == word.old {
-                    ok += 1;
-                } else {
-                    bad += 1;
-                    println!(
-                        "  MISMATCH {:#010x}: stock={:#010x} expected old={:#010x} (new would be {:#010x})",
-                        word.address, found, word.old, word.new
-                    );
-                }
-            }
-            println!("[dry-run] {ok} word(s) match stock `old`, {bad} mismatch. No writes performed.");
-            if bad != 0 {
-                live.finish().await.map_err(|e| e.0)?;
-                return Err("stock mismatch — do NOT --commit until resolved".into());
-            }
-        }
-        Mode::Probe => {
-            let one = mods
-                .words
-                .iter()
-                .find(|w| w.old == w.new)
-                .ok_or("no idempotent (old==new) word in MODS.BIN to probe with")?;
-            println!(
-                "[probe] applying ONE idempotent word {:#010x} ({:#010x} -> {:#010x}) — functional no-op",
-                one.address, one.old, one.new
-            );
-            let single = ModsBin {
-                version: mods.version,
-                words: vec![one.clone()],
-                payloads: Vec::new(),
-            };
-            let report = mod_apply::apply(&mut live, &execution, &single, Target::Data).await?;
-            println!("[probe] OK: {report:?} — query-heap write + cache path works on hardware.");
-        }
-        Mode::Commit => {
-            println!(
-                "[commit] applying ALL {} word(s) + {} payload(s) (Target::Code)…",
-                mods.words.len(),
-                mods.payloads.len()
-            );
-            let report = mod_apply::apply(&mut live, &execution, &mods, Target::Code).await?;
-            println!("[commit] OK: {report:?}");
-        }
+        Mode::DryRun => println!(
+            "[dry-run] {} word(s) match stock `old`. No writes performed.",
+            report.words_verified
+        ),
+        Mode::Probe => println!(
+            "[probe] OK: one idempotent word run through the hook ({} verified). \
+             Vtable-hook stub + signature path works on hardware.",
+            report.words_verified
+        ),
+        Mode::Commit => println!(
+            "[commit] OK: {} word(s) verified, {} applied via one stub execution.",
+            report.words_verified, report.patches_written
+        ),
     }
-
-    live.finish().await.map_err(|e| e.0)?;
     println!("done.");
     Ok(())
 }

@@ -9,7 +9,7 @@
 //! `old` values were read from a clean stock RAM dump
 //! (sauvegarde-privee-xt1/xt1-ram-firmware-code-resident-0x00840000.bin,
 //! sha256 953818ce…, 0 holes) and verified against the deploy scripts.
-use fujimod_workflows::mods_bin::{ModsBin, WordEdit};
+use fujimod_workflows::mods_bin::{ModsBin, VtableHook, WordEdit};
 use std::{fs, path::PathBuf};
 
 fn w(address: u32, old: u32, new: u32) -> WordEdit {
@@ -53,10 +53,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         w(0x00AEDF60, 0x00000001, 0),
     ];
 
+    // Vtable-hook execution facts for xt1-552, confirmed on hardware by
+    // tools/deploy-ram-mods.js and verified free/readable by
+    // tools/diag-scratch-region.js (both scratch regions read as 0xFF). These
+    // firmware-located addresses are data in the authored MODS.BIN, not in any
+    // *.generated.* file and not in the stub's code.
+    let execution = Some(VtableHook {
+        vtable_slot: 0x0175_CBC8,     // vtable[3], called by Research(0x10)
+        stock_fn: 0x010E_95B4,        // stock pointer at the slot (guard)
+        research_tag: 0x10,           // Research tag that dispatches to the slot
+        stub_scratch: 0x6010_0000,    // free DRAM for the patcher stub
+        signature_addr: 0x6030_0000,  // free DRAM the stub signs on success
+        signature_value: 0xDEAD_BEEF, // the signature the stub writes
+    });
+
     let mods = ModsBin {
         version: fujimod_workflows::mods_bin::FORMAT_VERSION,
         words,
         payloads: Vec::new(),
+        execution,
     };
     let bytes = mods.encode();
 

@@ -28,6 +28,16 @@
 //!   [+0x08] u32       length
 //!   [+0x0C] [u8; 32]  replaced_sha256
 //!   [+0x2C] [u8; length] bytes
+//!
+//! Execution section (OPTIONAL, 28 bytes, present iff bytes remain after the
+//! last payload record; version 2 only)
+//!   [+0x00] u32  exec_magic        = 0x48425456  ("VTBH")
+//!   [+0x04] u32  vtable_slot        firmware vtable entry to hook
+//!   [+0x08] u32  stock_fn           expected stock pointer at the slot (guard)
+//!   [+0x0C] u32  research_tag       Research() tag that calls the slot
+//!   [+0x10] u32  stub_scratch       free DRAM the stub is uploaded to
+//!   [+0x14] u32  signature_addr     free DRAM the stub writes to on success
+//!   [+0x18] u32  signature_value    value the stub writes there
 //! ```
 //!
 //! A word record is the data + code word-patch primitive. A payload record is
@@ -35,14 +45,27 @@
 //! payload's `flags` bit0 is set, `replaced_sha256` is the SHA-256 the existing
 //! `length` bytes at `address` must match before being overwritten; when clear,
 //! those 32 bytes are zero and ignored.
+//!
+//! The execution section carries the firmware-located facts for the X-T1
+//! vtable-hook apply path (see [`crate::mod_stub`]). These addresses were found
+//! by hand, not by the catalog's discovery generator, so they live in this
+//! authored artifact rather than in a `*.generated.*` file. They are *data*
+//! here; the stub code that uses them holds no firmware address.
 
 /// Header magic, `u32` little-endian spelling "FJMD".
 ///
 /// Mirrors `MODS_MAGIC` in `tools/load-sd-mods.js`.
 pub const MODS_MAGIC: u32 = 0x444D_4A46;
 
-/// Only format version this module reads or writes.
-pub const FORMAT_VERSION: u32 = 1;
+/// Current format version. Version 2 adds the optional execution section; a
+/// version-1 file is still accepted on decode (it simply has no execution
+/// section), so older `MODS.BIN` artifacts keep loading.
+pub const FORMAT_VERSION: u32 = 2;
+
+/// Marker that opens the optional execution section, `u32` little-endian "VTBH".
+const EXEC_MAGIC: u32 = 0x4842_5456;
+/// Byte length of the execution section (marker + six `u32` facts).
+const EXEC_LEN: usize = 4 + 6 * 4;
 
 const HEADER_LEN: usize = 16;
 const WORD_LEN: usize = 12;
@@ -84,12 +107,31 @@ pub struct Payload {
     pub replaces: Option<[u8; 32]>,
 }
 
+/// Firmware-located facts for the X-T1 vtable-hook apply path, carried as data.
+///
+/// Every field is a 32-bit firmware or free-DRAM address (or a tag/value). See
+/// the module layout and [`crate::mod_stub`] for how the apply path uses them:
+/// upload the stub to `stub_scratch`, confirm the slot holds `stock_fn`, publish
+/// the stub at `vtable_slot`, fire `Research(research_tag)`, then read
+/// `signature_addr` and require `signature_value` before restoring the slot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VtableHook {
+    pub vtable_slot: u32,
+    pub stock_fn: u32,
+    pub research_tag: u32,
+    pub stub_scratch: u32,
+    pub signature_addr: u32,
+    pub signature_value: u32,
+}
+
 /// A decoded MODS.BIN container.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ModsBin {
     pub version: u32,
     pub words: Vec<WordEdit>,
     pub payloads: Vec<Payload>,
+    /// Present when the file carries a vtable-hook execution section.
+    pub execution: Option<VtableHook>,
 }
 
 impl Default for ModsBin {
@@ -105,6 +147,7 @@ impl ModsBin {
             version: FORMAT_VERSION,
             words: Vec::new(),
             payloads: Vec::new(),
+            execution: None,
         }
     }
 
@@ -140,6 +183,15 @@ impl ModsBin {
             out.extend_from_slice(&payload.replaces.unwrap_or([0u8; 32]));
             out.extend_from_slice(&payload.bytes);
         }
+        if let Some(exec) = &self.execution {
+            out.extend_from_slice(&EXEC_MAGIC.to_le_bytes());
+            out.extend_from_slice(&exec.vtable_slot.to_le_bytes());
+            out.extend_from_slice(&exec.stock_fn.to_le_bytes());
+            out.extend_from_slice(&exec.research_tag.to_le_bytes());
+            out.extend_from_slice(&exec.stub_scratch.to_le_bytes());
+            out.extend_from_slice(&exec.signature_addr.to_le_bytes());
+            out.extend_from_slice(&exec.signature_value.to_le_bytes());
+        }
         out
     }
 
@@ -161,9 +213,9 @@ impl ModsBin {
             ));
         }
         let version = cur.u32("header version")?;
-        if version != FORMAT_VERSION {
+        if version != 1 && version != FORMAT_VERSION {
             return Err(format!(
-                "unsupported version {version} (this build reads version {FORMAT_VERSION})"
+                "unsupported version {version} (this build reads versions 1 and {FORMAT_VERSION})"
             ));
         }
         let word_count = cur.u32("header word_count")?;
@@ -223,16 +275,41 @@ impl ModsBin {
             });
         }
 
-        if !cur.is_at_end() {
-            return Err(format!(
-                "{} trailing byte(s) after the last payload record",
-                cur.remaining()
-            ));
-        }
+        let execution = if cur.is_at_end() {
+            None
+        } else {
+            if version == 1 {
+                return Err(format!(
+                    "version 1 file has {} byte(s) after the last payload record",
+                    cur.remaining()
+                ));
+            }
+            if cur.remaining() != EXEC_LEN {
+                return Err(format!(
+                    "execution section is {} byte(s); expected exactly {EXEC_LEN}",
+                    cur.remaining()
+                ));
+            }
+            let magic = cur.u32("execution magic")?;
+            if magic != EXEC_MAGIC {
+                return Err(format!(
+                    "bad execution magic: 0x{magic:08X} (expected 0x{EXEC_MAGIC:08X})"
+                ));
+            }
+            Some(VtableHook {
+                vtable_slot: cur.u32("vtable_slot")?,
+                stock_fn: cur.u32("stock_fn")?,
+                research_tag: cur.u32("research_tag")?,
+                stub_scratch: cur.u32("stub_scratch")?,
+                signature_addr: cur.u32("signature_addr")?,
+                signature_value: cur.u32("signature_value")?,
+            })
+        };
         Ok(ModsBin {
             version,
             words,
             payloads,
+            execution,
         })
     }
 }
@@ -336,6 +413,7 @@ mod tests {
                 edit(0xFFFF_FFFC, 0xDEAD_BEEF, 0),
             ],
             payloads: Vec::new(),
+            execution: None,
         };
         roundtrip(&bin);
     }
@@ -351,6 +429,7 @@ mod tests {
                 payload(0x6020_0010, &[1, 2, 3, 4, 5], None),
                 payload(0x0100_0000, &span, Some(sha256(&span))),
             ],
+            execution: None,
         };
         roundtrip(&bin);
     }
@@ -365,6 +444,7 @@ mod tests {
                 payload(0x6030_0000, &[0xDE, 0xAD, 0xBE, 0xEF], None),
                 payload(0x0020_0000, &span, Some(sha256(&span))),
             ],
+            execution: None,
         };
         roundtrip(&bin);
     }
@@ -376,6 +456,7 @@ mod tests {
             version: FORMAT_VERSION,
             words: vec![edit(0x00AD_A210, 0, 0x7), edit(0x00AD_A214, 0, 0x3200)],
             payloads: Vec::new(),
+            execution: None,
         };
         let encoded = bin.encode();
         // 16-byte header + two 12-byte word records.
@@ -383,7 +464,7 @@ mod tests {
         // Header fields, little-endian.
         assert_eq!(&encoded[0..4], &MODS_MAGIC.to_le_bytes()); // "FJMD"
         assert_eq!(&encoded[0..4], b"FJMD");
-        assert_eq!(&encoded[4..8], &1u32.to_le_bytes());
+        assert_eq!(&encoded[4..8], &FORMAT_VERSION.to_le_bytes());
         assert_eq!(&encoded[8..12], &2u32.to_le_bytes());
         assert_eq!(&encoded[12..16], &0u32.to_le_bytes());
         // First word record: address, old, new.
@@ -404,6 +485,7 @@ mod tests {
             version: FORMAT_VERSION,
             words: Vec::new(),
             payloads: vec![payload(0x0010_0000, &span, Some(digest))],
+            execution: None,
         };
         let encoded = bin.encode();
         // flags word of the sole payload record immediately follows address.
@@ -425,7 +507,7 @@ mod tests {
     #[test]
     fn decode_rejects_bad_version() {
         let mut bytes = ModsBin::new().encode();
-        bytes[4..8].copy_from_slice(&2u32.to_le_bytes());
+        bytes[4..8].copy_from_slice(&99u32.to_le_bytes());
         let err = ModsBin::decode(&bytes).unwrap_err();
         assert!(err.contains("version"), "{err}");
     }
@@ -444,6 +526,7 @@ mod tests {
             version: FORMAT_VERSION,
             words: vec![edit(0x00AD_A210, 0, 0x7)],
             payloads: vec![payload(0x6020_0000, &[1, 2, 3, 4], None)],
+            execution: None,
         };
         let full = bin.encode();
         // Every proper prefix past the header must be rejected (never panic).
@@ -476,10 +559,55 @@ mod tests {
 
     #[test]
     fn decode_rejects_trailing_bytes() {
+        // A version-1 file must have nothing after its last record.
+        let mut bytes = ModsBin::new().encode();
+        bytes[4..8].copy_from_slice(&1u32.to_le_bytes());
+        bytes.push(0);
+        let err = ModsBin::decode(&bytes).unwrap_err();
+        assert!(err.contains("after the last payload record"), "{err}");
+
+        // A version-2 file rejects a leftover that is not a full execution
+        // section (28 bytes).
         let mut bytes = ModsBin::new().encode();
         bytes.push(0);
         let err = ModsBin::decode(&bytes).unwrap_err();
-        assert!(err.contains("trailing"), "{err}");
+        assert!(err.contains("execution section is 1 byte"), "{err}");
+    }
+
+    #[test]
+    fn execution_section_round_trips_and_guards_its_length() {
+        let exec = VtableHook {
+            vtable_slot: 0x0175_CBC8,
+            stock_fn: 0x010E_95B4,
+            research_tag: 0x10,
+            stub_scratch: 0x6010_0000,
+            signature_addr: 0x6030_0000,
+            signature_value: 0xDEAD_BEEF,
+        };
+        let bin = ModsBin {
+            version: FORMAT_VERSION,
+            words: vec![edit(0x00AD_A210, 0x7, 0x7)],
+            payloads: Vec::new(),
+            execution: Some(exec),
+        };
+        let encoded = bin.encode();
+        assert_eq!(encoded.len(), HEADER_LEN + WORD_LEN + EXEC_LEN);
+        assert_eq!(ModsBin::decode(&encoded).unwrap(), bin);
+
+        // A corrupt execution marker is rejected.
+        let mut bad = encoded.clone();
+        let exec_off = HEADER_LEN + WORD_LEN;
+        bad[exec_off] ^= 0xFF;
+        assert!(
+            ModsBin::decode(&bad)
+                .unwrap_err()
+                .contains("execution magic")
+        );
+
+        // A version-1 file may not carry an execution section.
+        let mut v1 = encoded.clone();
+        v1[4..8].copy_from_slice(&1u32.to_le_bytes());
+        assert!(ModsBin::decode(&v1).is_err());
     }
 
     #[test]
@@ -488,6 +616,7 @@ mod tests {
             version: FORMAT_VERSION,
             words: Vec::new(),
             payloads: vec![payload(0x6020_0000, &[1, 2, 3, 4], None)],
+            execution: None,
         };
         let mut bytes = bin.encode();
         // flags word of the first (only) payload is at header + address(4).
@@ -502,6 +631,7 @@ mod tests {
             version: FORMAT_VERSION,
             words: Vec::new(),
             payloads: vec![payload(0x6020_0000, &[1, 2, 3, 4], None)],
+            execution: None,
         };
         let mut bytes = bin.encode();
         // sha256 field: header(16) + address(4) + flags(4) + length(4) = offset 28.

@@ -420,6 +420,7 @@ mod tests {
                 new: 0x7,
             }],
             payloads: Vec::new(),
+            execution: None,
         };
         let mut device = LiveQueryHeap::new(&mut session, &bulk, &exec, limits());
         let report = block_on(apply(&mut device, &exec, &mods, Target::Code)).unwrap();

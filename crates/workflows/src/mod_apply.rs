@@ -484,6 +484,7 @@ mod tests {
                 },
             ],
             payloads: Vec::new(),
+            execution: None,
         };
         let report = block_on(apply(&mut device, &execution(stock), &mods, Target::Code)).unwrap();
         assert_eq!(report.words_written, 2);
@@ -507,6 +508,7 @@ mod tests {
                 new: 0x7,
             }],
             payloads: Vec::new(),
+            execution: None,
         };
         block_on(apply(&mut device, &execution(stock), &mods, Target::Code)).unwrap();
         assert_eq!(
@@ -534,6 +536,7 @@ mod tests {
                 new: 0x11,
             }],
             payloads: Vec::new(),
+            execution: None,
         };
         block_on(apply(&mut device, &execution(stock), &mods, Target::Data)).unwrap();
         assert_eq!(device.runs, vec![DATA_CLEAN as u32, DATA_BARRIER as u32]);
@@ -565,6 +568,7 @@ mod tests {
                 new: 0x7,
             }],
             payloads: Vec::new(),
+            execution: None,
         };
         let error = block_on(apply(&mut device, &facts, &mods, Target::Code)).unwrap_err();
         assert!(matches!(error, ApplyError::StockMismatch(name) if name == "exr2_execution_0"));
@@ -593,6 +597,7 @@ mod tests {
                 },
             ],
             payloads: Vec::new(),
+            execution: None,
         };
         let error = block_on(apply(&mut device, &execution(stock), &mods, Target::Code)).unwrap_err();
         assert_eq!(
@@ -623,6 +628,7 @@ mod tests {
                 bytes: new_bytes.clone(),
                 replaces: Some(<[u8; 32]>::from(Sha256::digest(&old_span))),
             }],
+            execution: None,
         };
         let report = block_on(apply(&mut device, &execution(stock), &mods, Target::Code)).unwrap();
         assert_eq!(report.payloads_written, 1);
@@ -643,6 +649,7 @@ mod tests {
                 bytes: vec![0x55u8; 16],
                 replaces: Some(<[u8; 32]>::from(Sha256::digest([0xAAu8; 16]))),
             }],
+            execution: None,
         };
         let error = block_on(apply(&mut device, &execution(stock), &mods, Target::Code)).unwrap_err();
         assert_eq!(error, ApplyError::PayloadHashMismatch { address: 0x2_0000 });
