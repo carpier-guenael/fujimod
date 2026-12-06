@@ -12,6 +12,7 @@ use fujimod_catalog_run_inputs::camera::{
     self as schema, CameraDescription, ExecutionPolicyName, StorageCard,
 };
 use fujimod_emulator_cpu::ExecutionPolicy;
+use fujimod_emulator_session::ScenePicture;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -107,8 +108,33 @@ pub fn request(camera: &CameraDescription, base: &Path) -> Result<Request, Strin
         settings: camera.settings.clone(),
         clock_seconds_2000: camera.date.as_deref().map(clock_seconds).transpose()?,
         scene: camera.scene.as_deref().map(path),
+        picture: camera
+            .picture
+            .as_deref()
+            .map(|spec| match ScenePicture::parse(spec) {
+                ScenePicture::Bmp(file) => ScenePicture::Bmp(base.join(file)),
+                picture => picture,
+            }),
+        picture_ev: camera.picture_ev,
+        picture_focus: camera
+            .picture_focus
+            .as_deref()
+            .map(scene_focus)
+            .transpose()?
+            .flatten(),
         kept: Default::default(),
     })
+}
+
+/// A picture's focus position: `N` lens units or `N%` of the travel, or `none` for a
+/// picture in focus at every lens position.
+pub fn scene_focus(text: &str) -> Result<Option<fujimod_emulator_session::SceneFocus>, String> {
+    match text.trim() {
+        "none" => Ok(None),
+        text => fujimod_emulator_session::SceneFocus::parse(text)
+            .map(Some)
+            .map_err(|error| format!("picture_focus: {error}")),
+    }
 }
 
 /// A path in a camera, relative to the camera's directory.

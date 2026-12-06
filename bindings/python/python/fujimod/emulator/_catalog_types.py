@@ -1208,6 +1208,7 @@ class BootCombination(TypedDict, total=False):
 class BootFlag(TypedDict, total=False):
     address: Required[int]
     mask: Required[int]
+    publish: NotRequired[HeaderPublish | None]
 
 
 class BootHold(TypedDict, total=False):
@@ -4179,6 +4180,11 @@ class HardwareWindowAnalysis(TypedDict, total=False):
     ticks_per_window: Required[int]
 
 
+class HeaderPublish(TypedDict, total=False):
+    function: Required[int]
+    header: Required[int]
+
+
 class HeapAllocation(TypedDict, total=False):
     allocate: Required[int]
     configuration: Required[Configuration]
@@ -5287,7 +5293,7 @@ class PhysicalControlsVariant0(TypedDict, total=False):
 type PictureLayout = Literal["abgr8888-straight"]
 
 
-type PixelFormat = Literal["bgra8888"]
+type PixelFormat = Literal["abgr8888"]
 
 
 class PlacedImage(TypedDict, total=False):
@@ -5954,6 +5960,13 @@ class ResetPowerChecksumRegisters(TypedDict, total=False):
     inputs: Required[dict[str, int]]
     retained_registers: Required[list[int]]
     rtc: NotRequired[ResetRtc | None]
+    rules: NotRequired[ResetPowerPeerRules | None]
+
+
+class ResetPowerPeerRules(TypedDict, total=False):
+    basis: Required[str]
+    echo_input_writes: NotRequired[list[int]]
+    stored_registers: NotRequired[list[int]]
 
 
 class ResetPowerRegisters(TypedDict, total=False):
@@ -5984,6 +5997,7 @@ class ResetRtc(TypedDict, total=False):
     idempotent_retained_commit: NotRequired[bool]
     initial_control: Required[int]
     initial_seconds: Required[int]
+    initial_staged_word: NotRequired[int | None]
     read_high: Required[int]
     read_low: Required[int]
     retained_valid_mask: Required[int]

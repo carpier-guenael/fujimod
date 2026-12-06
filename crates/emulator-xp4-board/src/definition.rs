@@ -31,6 +31,9 @@ pub struct Definition {
     /// Explicit ARM backend for a session built directly from this definition.
     #[serde(default)]
     pub cpu_backend: Option<fujimod_catalog_configuration::RunCpuBackend>,
+    /// Optional fixed-window size in ticks for parallel interactive execution.
+    #[serde(default)]
+    pub parallel_windows: Option<u64>,
     /// Physically addressed RAM ranges where device access observes data-cache maintenance.
     #[serde(default)]
     pub coherent_ranges: Option<fujimod_emulator_cpu_unicorn::aprofile::CoherenceOptions>,
@@ -282,6 +285,9 @@ pub struct Definition {
     /// Wake alarm of the checksum power SPI peer, absent when the body declares none.
     #[serde(default)]
     pub checksum_power_alarm: Option<fujimod_emulator_xp4_io::checksum_power_serial::AlarmConfig>,
+    /// Stock write-back rules of the checksum power SPI peer, absent when none are declared.
+    #[serde(default)]
+    pub checksum_power_rules: Option<fujimod_emulator_xp4_io::checksum_power_serial::PeerRules>,
     #[serde(default)]
     pub imaging: Option<(
         (u64, u64, Vec<u32>, Vec<u32>, Vec<u32>, Option<Vec<u32>>),
@@ -310,7 +316,8 @@ pub struct Definition {
     /// (opt-in, see `fujimod_emulator_sensor_input::sensor::SceneReadout`):
     /// 16-bit frames of at least `min_lines` lines, with `optical_black`
     /// margins (samples on the left, lines on top). The scene is the
-    /// `XT5_SCENE` host input, colour bars when it is unset. The input
+    /// board's picture (its host scene, the camera's `picture`), colour bars
+    /// when it shows none. The input
     /// buffer statistics then measure the host scene through the sensor
     /// exposure too (mid grey when it is unset) instead of the declared
     /// uniform statistics scene. Absent, every frame is the synthetic ramp.

@@ -980,6 +980,20 @@ index 0745efe0b9574dca8d739441954983bf14c4264c..afbc11ba5009eff9b0764fa7b8ac7432
 
      if (ctx.conf.page_table_watch_revision != 0) {
          const auto observed = GenSharedLabel();
+@@ -733,6 +752,13 @@ void FastmemEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::I
+     RegAlloc::Realize(Xaddr, Rvalue);
+
+     SharedLabel fallback = GenSharedLabel(), end = GenSharedLabel();
++    if (ctx.conf.state_observe_stores_offset != 0) {
++        code.LDRB(Wscratch0, Xstate, ctx.conf.state_observe_stores_offset);
++        code.CBNZ(Wscratch0, *fallback);
++        code.LDR(Xscratch0, Xstate, ctx.conf.state_store_guard_offset);
++        code.LDRB(Wscratch0, Xscratch0);
++        code.CBNZ(Wscratch0, *fallback);
++    }
+
+     const auto [Xbase, Xoffset] = FastmemEmitVAddrLookup<bitsize>(code, ctx, Xaddr, fallback);
+     const auto fastmem_location = EmitMemoryStr<bitsize>(code, Rvalue->index(), Xbase, Xoffset, ordered, ShouldExt32(ctx));
 diff --git a/src/dynarmic/backend/arm64/emit_context.h b/src/dynarmic/backend/arm64/emit_context.h
 index 6bfc6f3cae09dcc4e723be7bc1156115015159e3..d5898aa958ff867c957c9ac80d73733a3f261093 100644
 --- a/src/dynarmic/backend/arm64/emit_context.h
@@ -1283,9 +1297,9 @@ index c852ac05b01ee18cd8f0615883f030df05e1a17e..911989672c0620b8995fd9d28f641168
 
 +void A32EmitX64::EmitCallHostFunction(A32EmitContext& ctx, IR::Inst* inst) {
 +    const u64 function = inst->GetArg(0).GetU64();
-+    const u64 word = inst->GetArg(2).GetU64();
-+    const auto span = function == reinterpret_cast<u64>(&fujimod_dynarmic_guard_transfer) && conf.page_table
-+        ? DecodeGuardSpan(static_cast<u32>(word)) : std::nullopt;
++    const bool guarded = function == reinterpret_cast<u64>(&fujimod_dynarmic_guard_transfer) && conf.page_table && inst->GetArg(2).IsImmediate();
++    const u64 word = guarded ? inst->GetArg(2).GetU64() : 0;
++    const auto span = guarded ? DecodeGuardSpan(static_cast<u32>(word)) : std::nullopt;
 +    if (!span) {
 +        EmitX64::EmitCallHostFunction(ctx, inst);
 +        return;

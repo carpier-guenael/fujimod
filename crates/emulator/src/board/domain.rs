@@ -509,6 +509,13 @@ impl Service {
         }
     }
 
+    pub(super) fn import_checkpoint(
+        &self,
+        encoded: &fujimod_emulator_devices::checkpoint::Checkpoint,
+    ) -> Result<Checkpoint, String> {
+        self.read_domain(|domain| domain.import_checkpoint(encoded))?
+    }
+
     pub(super) fn validate_checkpoint(&self, saved: &Checkpoint) -> Result<(), String> {
         match self {
             Self::Inline(domain) => domain.validate_checkpoint(saved),
@@ -812,6 +819,11 @@ impl Proxy for Timeline {
 pub(super) trait Side: Proxy {
     fn host(&mut self) -> &mut dyn Host;
     fn compute_workers(&self) -> usize;
+    /// The board's host scene ([`Host::host_scene`]); a side that serves no
+    /// imaging model keeps none.
+    fn host_scene(&self) -> Option<fujimod_emulator_devices::HostSceneSlot> {
+        None
+    }
     fn ram_read(&self, address: u64, out: &mut [u8]) -> Result<(), String>;
     /// The guest clock the domain must reach before this service.
     fn board_clock(&self) -> fujimod_emulator_cpu::Clock;
@@ -837,6 +849,9 @@ impl Side for Services<'_> {
     }
     fn compute_workers(&self) -> usize {
         Host::compute_workers(self)
+    }
+    fn host_scene(&self) -> Option<fujimod_emulator_devices::HostSceneSlot> {
+        Host::host_scene(self)
     }
     fn ram_read(&self, address: u64, out: &mut [u8]) -> Result<(), String> {
         Host::ram_read(self, address, out)
@@ -870,6 +885,39 @@ impl Checkpoint {
         self.bus.encoded_bytes()
             + self.deadlines.len() * std::mem::size_of::<Option<u64>>()
             + self.generations.len() * std::mem::size_of::<u64>()
+    }
+}
+
+const CHECKPOINT_KIND: &str = "board-domain-v1";
+
+/// Scheduling data of a portable domain checkpoint; the device graph is its one child.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckpointHeader {
+    timeline: Value,
+    deadlines: Vec<Option<u64>>,
+    generations: Vec<u64>,
+    proxy: u64,
+}
+impl Checkpoint {
+    /// Portable form. Effects the board has not yet applied are board state in flight,
+    /// so a checkpoint that still holds any is refused instead of dropping them.
+    pub(super) fn export(
+        &self,
+    ) -> Result<fujimod_emulator_devices::checkpoint::Checkpoint, String> {
+        if !self.pending.is_empty() {
+            return Err("portable snapshots cannot carry undelivered domain effects".into());
+        }
+        let header = CheckpointHeader {
+            timeline: self.timeline.clone(),
+            deadlines: self.deadlines.clone(),
+            generations: self.generations.clone(),
+            proxy: self.proxy,
+        };
+        Ok(
+            fujimod_emulator_devices::checkpoint::Checkpoint::encode(CHECKPOINT_KIND, &header)?
+                .with_children(vec![self.bus.export()?]),
+        )
     }
 }
 
@@ -1117,6 +1165,26 @@ impl Domain {
             pending: self.pending.clone(),
             proxy: self.proxy,
         })
+    }
+
+    pub(super) fn import_checkpoint(
+        &self,
+        encoded: &fujimod_emulator_devices::checkpoint::Checkpoint,
+    ) -> Result<Checkpoint, String> {
+        let header: CheckpointHeader = encoded.decode(CHECKPOINT_KIND)?;
+        if !encoded.blobs().is_empty() || encoded.children().len() != 1 {
+            return Err("domain snapshot has an unexpected layout".into());
+        }
+        let saved = Checkpoint {
+            bus: self.bus.import_checkpoint(&encoded.children()[0])?,
+            timeline: header.timeline,
+            deadlines: header.deadlines,
+            generations: header.generations,
+            pending: Vec::new(),
+            proxy: header.proxy,
+        };
+        self.validate_checkpoint(&saved)?;
+        Ok(saved)
     }
 
     pub(super) fn validate_checkpoint(&self, saved: &Checkpoint) -> Result<(), String> {
@@ -1472,6 +1540,10 @@ impl Host for DomainServices<'_, '_> {
 
     fn compute_workers(&self) -> usize {
         self.side.compute_workers()
+    }
+
+    fn host_scene(&self) -> Option<fujimod_emulator_devices::HostSceneSlot> {
+        self.side.host_scene()
     }
 
     fn schedule(&mut self, device: usize, at: u64, token: u64) {

@@ -7,12 +7,13 @@ import { DETAIL } from '../../../design/materials';
 import {
   PICTURE_LEFT,
   PICTURE_WIDTH,
-  RAWS,
   activeFilmEntry,
   applyReflectModalChoice,
   applySwitchModalChoice,
   keyCaps,
+  stateRaws,
   switchModalOptions,
+  switchRawFrame,
   typeKey,
   type KeyCap,
   type Typing,
@@ -93,19 +94,19 @@ export function ShiftGrid(props: {
 /* ---- RAW frame strip over top of right picture ----------------------------------- */
 
 export const RAW_STRIP_BAND = 96;
-
 export function RawStrip(props: { s: UnifiedState; update: (s: UnifiedState) => void }) {
   const s = () => props.s;
   const focused = () => {
     const f = s().focus;
     return f.kind === 'raw' && f.item === 'strip';
   };
-  const w = 104;
-  const h = 68;
-  const gap = 8;
+  const w = () => 104;
+  const h = () => 68;
+  const gap = () => 8;
   const offset = () => {
-    const end = (s().crop - 1) * (w + gap) + w;
-    return 8 - Math.max(0, end - (PICTURE_WIDTH - 16));
+    const pad = 8;
+    const end = (s().crop - 1) * (w() + gap()) + w();
+    return pad - Math.max(0, end - (PICTURE_WIDTH - pad * 2));
   };
   return (
     <div
@@ -120,41 +121,54 @@ export function RawStrip(props: { s: UnifiedState; update: (s: UnifiedState) => 
       <div
         class="absolute top-[8px] flex"
         style={{
-          gap: `${gap}px`,
+          gap: `${gap()}px`,
           transform: `translateX(${offset()}px)`,
           transition: 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)',
         }}
       >
-        <For each={RAWS}>
+        <For each={stateRaws(s())}>
           {(raw, i) => {
             const chosen = () => s().crop === i() + 1;
+            const imgUrl = () => raw.src ?? PHOTO;
             return (
               <button
                 type="button"
                 class="flex flex-col items-center gap-[3px]"
                 onClick={() =>
                   props.update({
-                    ...s(),
-                    crop: i() + 1,
-                    created: 0,
+                    ...switchRawFrame(s(), i() + 1),
                     focus: { kind: 'raw', item: 'strip' },
                   })
                 }
               >
                 <span
-                  class="block shrink-0 rounded-[3px] bg-cover"
+                  class="relative block shrink-0 bg-cover"
                   style={{
-                    width: `${w}px`,
-                    height: `${h}px`,
-                    'background-image': `url(${PHOTO})`,
-                    'background-size': `${raw.zoom * 100}% auto`,
-                    'background-position': `${raw.x * 100}% ${raw.y * 100}%`,
+                    width: `${w()}px`,
+                    height: `${h()}px`,
+                    'border-radius': 'var(--m-radius-thumb, 3px)',
+                    'background-image': `url(${imgUrl()})`,
+                    'background-size': raw.zoom ? `${raw.zoom * 100}% auto` : 'cover',
+                    'background-position':
+                      raw.x !== undefined && raw.y !== undefined
+                        ? `${raw.x * 100}% ${raw.y * 100}%`
+                        : 'center',
                     opacity: chosen() ? 1 : 0.55,
                     'box-shadow': chosen()
-                      ? `0 0 0 2px #000, 0 0 0 ${focused() ? 4 : 3}px ${focused() ? '#fff' : 'rgb(255 255 255 / 0.65)'}`
+                      ? `0 0 0 2px #000, 0 0 0 ${focused() ? 3.5 : 2.5}px ${focused() ? '#fff' : 'rgb(255 255 255 / 0.75)'}`
                       : undefined,
                   }}
-                />
+                >
+                  {raw.picked ? (
+                    <span
+                      class="absolute top-[4px] right-[4px] size-[8px] rounded-full"
+                      style={{
+                        background: '#41c764',
+                        'box-shadow': '0 0 0 1.5px rgba(0,0,0,0.85)',
+                      }}
+                    />
+                  ) : null}
+                </span>
               </button>
             );
           }}

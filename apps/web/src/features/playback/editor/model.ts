@@ -1,6 +1,21 @@
 import type { CameraKey } from '../../../design/screen';
 import { pickerStep } from '../../../design/picker';
 import { padStep, padType, padValue, type PadKey } from '../../../design/numberpad';
+import { CUSTOM_SLOTS, type CustomSlot } from '../types';
+import {
+  ASPECTS,
+  CROP_GRID,
+  FULL_CROP,
+  adjusted,
+  isCropItem,
+  straightened,
+  turned,
+  withAspect,
+  ANGLE_STEP,
+  type Crop,
+  type CropItem,
+} from './crop';
+import { GUIDES } from './guides';
 
 /* ---- Constants & layout metrics -------------------------------------------------- */
 
@@ -754,6 +769,12 @@ export interface SliderSetting {
   name: string;
   icon: RowIcon;
   continues?: boolean;
+  /** Only for a shot opened from playback: a setting of its development,
+   * not of a custom setting. */
+  frameOnly?: boolean;
+  /** A labeled stop every this many steps, on a slider or a dial; the
+   * steps between are small detents. */
+  labelEvery?: number;
   steps: Step[];
 }
 
@@ -764,6 +785,7 @@ export interface ChoiceSetting {
   name: string;
   icon: RowIcon;
   continues?: boolean;
+  frameOnly?: boolean;
   choices: ChoiceOption[];
 }
 
@@ -800,8 +822,36 @@ const GRAIN_SIZE_CHOICES: ChoiceOption[] = [{ name: 'SMALL' }, { name: 'LARGE' }
 const BORDER_CHOICES: ChoiceOption[] = [{ name: 'OFF' }, { name: 'THIN' }, { name: 'CLASSIC' }];
 const ON_OFF_CHOICES: ChoiceOption[] = [{ name: 'OFF' }, { name: 'ON' }];
 
+/** EXPOSURE: RAW CONVERSION's push/pull processing, in thirds of a stop. */
+export const EXPOSURE_STEPS: Step[] = [
+  '−1',
+  '−⅔',
+  '−⅓',
+  0,
+  '+⅓',
+  '+⅔',
+  '+1',
+  '+1⅓',
+  '+1⅔',
+  '+2',
+  '+2⅓',
+  '+2⅔',
+  '+3',
+];
+
 export const RECIPE_SETTINGS: RecipeSetting[] = [
   // LIGHT
+  {
+    kind: 'slider',
+    id: 'exposure',
+    group: 'light',
+    name: 'EXPOSURE',
+    icon: { word: 'EV' },
+    frameOnly: true,
+    /* Whole stops labeled, thirds between, as the camera's scale. */
+    labelEvery: 3,
+    steps: EXPOSURE_STEPS,
+  },
   {
     kind: 'choice',
     id: 'dr',
@@ -960,15 +1010,26 @@ export const SETTING_GROUP_TITLES: Record<SettingGroupId, string> = {
   effects: 'EFFECTS',
 };
 
+/** A section's settings; a shot's own only when one is open. */
+export const settingsIn = (group: SettingGroupId, frame: boolean) =>
+  RECIPE_SETTINGS.filter((s) => s.group === group && (frame || !s.frameOnly));
+
 /** Groups rows that share an icon (e.g. Grain Effect + Grain Size) within each section. */
-export function rowsByIcon(group: SettingGroupId): RecipeSetting[][] {
-  const list = RECIPE_SETTINGS.filter((s) => s.group === group);
-  return list.reduce<RecipeSetting[][]>((acc, setting) => {
-    if (setting.continues && acc.length) acc[acc.length - 1].push(setting);
-    else acc.push([setting]);
-    return acc;
-  }, []);
+export function rowsByIcon(group: SettingGroupId, frame: boolean): RecipeSetting[][] {
+  /* The same arrays every time, so a list keyed by them keeps its rows. */
+  const key = `${group}:${frame}`;
+  let rows = ROWS_BY_ICON.get(key);
+  if (!rows) {
+    rows = settingsIn(group, frame).reduce<RecipeSetting[][]>((acc, setting) => {
+      if (setting.continues && acc.length) acc[acc.length - 1].push(setting);
+      else acc.push([setting]);
+      return acc;
+    }, []);
+    ROWS_BY_ICON.set(key, rows);
+  }
+  return rows;
 }
+const ROWS_BY_ICON = new Map<string, RecipeSetting[][]>();
 
 export const ICON_WORDS: Record<string, string> = {
   [0x5f3]: 'Film',
@@ -1045,7 +1106,41 @@ export function settingValueName(setting: RecipeSetting, recipe: RecipeValues): 
 
 /* ---- RAW conversion -------------------------------------------------------------- */
 
-export const RAWS = [
+export interface EditVersion {
+  id: string;
+  label: string;
+  filmId: string;
+  film: Film;
+  recipeName: string;
+  slot: string;
+  recipe: RecipeValues;
+  filmOnly: boolean;
+  /** Its crop; the whole frame when unset. */
+  crop?: Crop;
+  /** On ORIG only: the number the next new version takes; never lowered, so deleted numbers stay retired. */
+  nextNumber?: number;
+}
+
+export interface RawFrame {
+  name: string;
+  info: string;
+  src?: string;
+  photoNo?: number;
+  picked?: boolean;
+  zoom?: number;
+  x?: number;
+  y?: number;
+  filmId?: string;
+  recipeName?: string;
+  slot?: string;
+  recipe?: RecipeValues;
+  versions?: EditVersion[];
+  activeVersion?: number;
+  /** Its variants changed in this editor session, to be saved on leaving. */
+  edited?: boolean;
+}
+
+export const RAWS: RawFrame[] = [
   { name: 'DSCF0412.RAF', zoom: 1.8, x: 0.62, y: 0.42, info: 'f/2.8 · 1/500 · ISO 200' },
   { name: 'DSCF0413.RAF', zoom: 2.2, x: 0.18, y: 0.5, info: 'f/4 · 1/250 · ISO 400' },
   { name: 'DSCF0415.RAF', zoom: 1.5, x: 0.4, y: 0.2, info: 'f/5.6 · 1/1000 · ISO 200' },
@@ -1152,7 +1247,15 @@ export const CARD_RECIPES: SavedRecipe[] = [
 
 /* ---- Sections & unified focus model ---------------------------------------------- */
 
-export type TopSection = 'raw' | 'recipe' | 'film' | 'light' | 'color' | 'detail' | 'effects';
+export type TopSection =
+  | 'raw'
+  | 'crop'
+  | 'recipe'
+  | 'film'
+  | 'light'
+  | 'color'
+  | 'detail'
+  | 'effects';
 export type RailId = TopSection | FilmTool;
 
 /** A recipe's file rows. */
@@ -1167,10 +1270,27 @@ export type RecipeItem =
   | 'saveas'
   | 'reset'
   | 'open'
-  | 'share';
+  | 'share'
+  | FrameRecipeItem;
+/** CUSTOM SETTINGS for a shot opened from playback: a row for each custom
+ * setting, which shows it on the picture while focused and asks before
+ * applying it, then SAVE TO C…, COPY FROM FRAME… and COPY FROM the frame
+ * copied last. */
+export type FrameRecipeItem = CustomSlot | 'saveto' | 'copyframe' | 'copylast';
+export const isCustomSlot = (item: unknown): item is CustomSlot =>
+  (CUSTOM_SLOTS as readonly unknown[]).includes(item);
 /** A film's file rows. */
 export type FilmFileItem = 'name' | 'author' | 'auto' | 'update' | 'saveas' | 'reset' | 'share';
-type RawItem = 'strip' | 'reflect' | 'create' | number;
+export type RawItem =
+  | 'version'
+  | 'strip'
+  | 'reflect'
+  | 'create'
+  | 'createAll'
+  | 'createPicked'
+  | 'newVersion'
+  | CropItem
+  | number;
 
 /* Grids of menu rows, as they are laid out: LEFT and RIGHT move along a row, UP and DOWN
    between rows, and only OK changes anything. */
@@ -1183,17 +1303,213 @@ export const RECIPE_GRID: RecipeItem[][] = [
   ['reset', 'open'],
   ['share'],
 ];
+const frameRecipeGrid = (s: UnifiedState): RecipeItem[][] => [
+  ...CUSTOM_SLOTS.map((slot) => [slot]),
+  ['saveto'],
+  ['copyframe'],
+  ...(s.frame?.copied || s.copiedFrom !== undefined ? [['copylast' as const]] : []),
+];
+/** CUSTOM SETTINGS' rows: a frame's, or a custom setting's file. */
+const recipeGridOf = (s: UnifiedState): RecipeItem[][] =>
+  s.frame || s.versioned ? frameRecipeGrid(s) : RECIPE_GRID;
 export const FILM_GRID: FilmFileItem[][] = [
   ['name'],
   ['author', 'auto'],
   ['update', 'saveas'],
   ['reset', 'share'],
 ];
+export const STOCK_FILM_GRID: FilmFileItem[][] = [
+  ['saveas', 'share'],
+  ['auto', 'reset'],
+];
+export function filmGridFor(s: UnifiedState): FilmFileItem[][] {
+  return activeFilmEntry(s).isCard ? FILM_GRID : STOCK_FILM_GRID;
+}
 export const RAW_GRID: RawItem[][] = [['strip'], [0, 1], [2, 3], [4, 5], ['reflect', 'create']];
+export function rawGridFor(s: UnifiedState): RawItem[][] {
+  const raws = stateRaws(s);
+  const base: RawItem[][] = s.versioned
+    ? raws.length > 1
+      ? [['version'], ['strip'], [0, 1], [2, 3], [4, 5], ['reflect', 'newVersion']]
+      : [['version'], [0, 1], [2, 3], [4, 5], ['reflect', 'newVersion']]
+    : RAW_GRID;
+  if (raws.length <= 1) return base;
+  const pickedCount = raws.filter((r) => r.picked).length;
+  if (pickedCount > 0 && pickedCount < raws.length) {
+    return [...base, ['createPicked', 'createAll']];
+  }
+  return [...base, ['createAll']];
+}
+/** THIS FRAME AND VARIANTS, for a shot opened from playback: the frame, its
+ * variants with + NEW VARIANT, REVERT TO AS SHOT, then how its JPEGs are
+ * written. */
+export const FRAME_GRID: RawItem[][] = [['strip'], ['version'], ['reflect'], [2, 3], [4, 1], [5]];
+
+/** EXPOSURE's step for no push or pull. */
+export const EXPOSURE_ZERO = EXPOSURE_STEPS.indexOf(0);
+
+/** A frame's versions and the look being edited, as they stood before a
+ * change. */
+export interface EditSnapshot {
+  versions: EditVersion[];
+  activeVersion: number;
+  filmId: string;
+  film: Film;
+  recipeName: string;
+  slot: string;
+  recipe: RecipeValues;
+  filmOnly: boolean;
+  shotCrop?: Crop;
+}
+
+export interface EditHistory {
+  undo: EditSnapshot[];
+  redo: EditSnapshot[];
+}
+
+export function snapshotOf(s: UnifiedState): EditSnapshot {
+  return {
+    versions: s.versions ?? [],
+    activeVersion: s.activeVersion ?? 0,
+    filmId: s.filmId,
+    film: s.film,
+    recipeName: s.recipeName,
+    slot: s.slot,
+    recipe: s.recipe,
+    filmOnly: s.filmOnly,
+    shotCrop: s.shotCrop,
+  };
+}
+
+function restore(s: UnifiedState, snap: EditSnapshot, history: EditHistory): UnifiedState {
+  return {
+    ...s,
+    ...snap,
+    film: cloneFilm(snap.film),
+    recipe: { ...snap.recipe },
+    history,
+    versionDirty: true,
+    rawFrames: s.rawFrames?.map((f, i) =>
+      i === s.crop - 1
+        ? { ...f, versions: snap.versions, activeVersion: snap.activeVersion, edited: true }
+        : f,
+    ),
+  };
+}
+
+export function undoEdit(s: UnifiedState): UnifiedState {
+  const h = s.history;
+  const last = h?.undo[h.undo.length - 1];
+  if (!h || !last) return s;
+  return restore(s, last, { undo: h.undo.slice(0, -1), redo: [...h.redo, snapshotOf(s)] });
+}
+
+export function redoEdit(s: UnifiedState): UnifiedState {
+  const h = s.history;
+  const next = h?.redo[h.redo.length - 1];
+  if (!h || !next) return s;
+  return restore(s, next, { undo: [...h.undo, snapshotOf(s)], redo: h.redo.slice(0, -1) });
+}
+
+/** OK on the frame's row: the edit's actions. */
+export type FrameAction =
+  | { id: 'undo' | 'redo' | 'as-shot' | 'group' }
+  | { id: 'from'; version: number };
+
+export interface FrameActionRow {
+  action: FrameAction;
+  label: string;
+  /** At the row's right: how many frames the action reaches. */
+  detail?: string;
+  dim: boolean;
+}
+
+export function frameActions(s: UnifiedState): FrameActionRow[] {
+  const at = s.activeVersion ?? 0;
+  const group = s.groupFrames?.length ?? 0;
+  const rows: FrameActionRow[] = [
+    { action: { id: 'undo' }, label: 'UNDO', dim: !s.history?.undo.length },
+    { action: { id: 'redo' }, label: 'REDO', dim: !s.history?.redo.length },
+    { action: { id: 'as-shot' }, label: 'BACK TO AS SHOT', dim: at === 0 },
+    {
+      action: { id: 'group' },
+      label: 'COPY EDIT TO GROUP',
+      detail: group ? `${group} FRAME${group === 1 ? '' : 'S'}` : undefined,
+      dim: !group,
+    },
+  ];
+  (s.versions ?? []).forEach((v, i) => {
+    if (i > 0)
+      rows.push({
+        action: { id: 'from', version: i },
+        label: `EDIT FROM ${v.label}`,
+        dim: i === at,
+      });
+  });
+  return rows;
+}
+
+/** The frame's actions, the focus on the first that has something to do;
+ * with nothing to do, none has it. */
+export function openFrameActions(s: UnifiedState): UnifiedState {
+  return {
+    ...s,
+    picker: { kind: 'frame-actions', at: frameActions(s).findIndex((r) => !r.dim) },
+  };
+}
+
+/** EDIT FROM: the version being edited takes another version's look. */
+function editFrom(s: UnifiedState, index: number): UnifiedState {
+  const v = s.versions?.[index];
+  if (!v || index === (s.activeVersion ?? 0)) return s;
+  return {
+    ...s,
+    filmId: v.filmId,
+    film: cloneFilm(v.film),
+    recipeName: v.recipeName,
+    slot: v.slot,
+    recipe: { ...v.recipe },
+    filmOnly: v.filmOnly,
+    shotCrop: v.crop ?? FULL_CROP,
+  };
+}
+
+export function runFrameAction(s: UnifiedState, row: FrameActionRow | undefined): UnifiedState {
+  const done = { ...s, picker: null };
+  if (!row || row.dim) return done;
+  const a = row.action;
+  if (a.id === 'undo') return undoEdit(done);
+  if (a.id === 'redo') return redoEdit(done);
+  if (a.id === 'as-shot') return revertToAsShot(done);
+  if (a.id === 'group') return { ...done, copyToGroup: true };
+  if (a.id === 'from') return editFrom(done, a.version);
+  return done;
+}
+
+/** REVERT TO AS SHOT: the version being edited takes the shot's look as
+ * taken, with no push or pull and no crop. AS SHOT itself stays as it is. */
+export function revertToAsShot(s: UnifiedState): UnifiedState {
+  const asShot = s.versions?.[0];
+  if (!asShot || (s.activeVersion ?? 0) === 0) return s;
+  return {
+    ...s,
+    filmId: asShot.filmId,
+    film: cloneFilm(asShot.film),
+    recipeName: asShot.recipeName,
+    slot: asShot.slot,
+    recipe: { ...asShot.recipe, exposure: EXPOSURE_ZERO },
+    filmOnly: false,
+    shotCrop: FULL_CROP,
+  };
+}
+
+/** The grid a RAW row is in. */
+const rawGridOf = (s: UnifiedState, item: RawItem): RawItem[][] =>
+  isCropItem(item) ? CROP_GRID : s.frame ? FRAME_GRID : rawGridFor(s);
 
 export type FocusTarget =
   | { kind: 'rail'; id: RailId }
-  | { kind: 'raw'; item: 'strip' | 'reflect' | 'create' | number }
+  | { kind: 'raw'; item: RawItem }
   | { kind: 'recipe'; item: RecipeItem }
   | { kind: 'header'; section: TopSection }
   | { kind: 'film-tiles' }
@@ -1208,6 +1524,9 @@ export type FocusTarget =
 export type PickerState =
   | { kind: 'copy'; tool: FilmTool; at: number }
   | { kind: 'open-recipe'; at: number }
+  | { kind: 'save-to'; at: number }
+  | { kind: 'copy-frame'; at: number }
+  | { kind: 'frame-actions'; at: number }
   | { kind: 'compare'; at: number }
   | { kind: 'setting-list'; settingId: string; at: number }
   | { kind: 'raw-option'; index: number; at: number }
@@ -1249,12 +1568,66 @@ export interface FilmSwitchModalState {
   focus: number;
 }
 
+/** The frame RAW CONVERSION opened the editor on: its file, its exposure,
+ * and its picture. The editor has no frame strip of its own then. */
+export interface OpenedFrame {
+  name: string;
+  info: string;
+  photo: string;
+  /** The frame COPY FROM FRAME copied last, which COPY FROM copies again. */
+  copied?: string;
+}
+
+/** A frame on the SD card that COPY FROM FRAME can copy the look of. */
+export interface CopySource {
+  /** Its file number, like "100-0412". */
+  name: string;
+  recipeName: string;
+  filmId: string;
+  film: Film;
+  recipe: RecipeValues;
+}
+
 export interface UnifiedState {
+  /** Set when playback opened the editor on a frame. */
+  frame?: OpenedFrame;
+  /** Every frame on the SD card, for COPY FROM FRAME. */
+  copySources?: CopySource[];
+  /** The copySources index COPY FROM FRAME copied last. */
+  copiedFrom?: number;
+  /** Set when the look was saved into a custom setting; the host takes it. */
+  savedSlot?: CustomSlot;
+  /** The other frames of the opened frame's group, for COPY EDIT TO GROUP. */
+  groupFrames?: RawFrame[];
+  /** Set when COPY EDIT TO GROUP was chosen; the host takes it. */
+  copyToGroup?: boolean;
+  /** The frame's changes in this editor, for UNDO and REDO. */
+  history?: EditHistory;
+  /** The crop of the version being edited; CROP shows while it is set. */
+  shotCrop?: Crop;
+  /** CROP's framing guideline, as an index of GUIDES; the editor's, not a
+   * version's. */
+  cropGuide?: number;
+  /** POSITION or SIZE has the whole frame, adjusting the crop: the pad
+   * moves it, or resizes it. */
+  cropAdjust?: 'move' | 'size';
   mode: 'live' | 'raw';
-  /** Active RAW frame (1..RAWS.length) when mode === 'raw'. */
+  /** Active RAW frame (1..stateRaws(s).length) when mode === 'raw'. */
   crop: number;
+  /** Optional host-provided RAW frames (e.g. from Playback); defaults to RAWS. */
+  rawFrames?: RawFrame[];
+  /** Optional host-provided saved recipes (e.g. from Playback C1-C7); defaults to CARD_RECIPES. */
+  savedRecipes?: SavedRecipe[];
   raw: number[];
   created: number;
+  /** True after batch CREATE ALL / CREATE PICKED has been run for current edits. */
+  createdAll?: boolean;
+  /** Non-destructive Lightroom-style version history (embedded Playback mode). */
+  versioned?: boolean;
+  versions?: EditVersion[];
+  activeVersion?: number;
+  /** True once at least one version edit has been made in this session (for exit flush). */
+  versionDirty?: boolean;
 
   /** Recipe metadata & values. */
   slot: string;
@@ -1303,6 +1676,9 @@ export interface UnifiedState {
   keyboard: Typing | null;
   switchModal: FilmSwitchModalState | null;
   reflectModal: { focus: number } | null;
+  /** APPLY C3? or SAVE TO C3?, asked before a custom setting changes the
+   * shot or is replaced; `at` is the answer in focus. */
+  ask?: CustomQuestion | null;
   /** The share code on screen, for the recipe or the film. */
   qr: 'recipe' | 'film' | null;
 
@@ -1316,6 +1692,143 @@ export interface UnifiedState {
 
 export function activeFilmEntry(s: UnifiedState): FilmEntry {
   return s.films.find((f) => f.id === s.filmId) ?? s.films[0];
+}
+
+export function stateRaws(s: UnifiedState): RawFrame[] {
+  return s.rawFrames && s.rawFrames.length > 0 ? s.rawFrames : RAWS;
+}
+
+export function activeRawFrame(s: UnifiedState): RawFrame {
+  const list = stateRaws(s);
+  return list[Math.max(0, Math.min(list.length - 1, s.crop - 1))] ?? list[0];
+}
+
+/** Another frame of the burst, by its number. With variants, the frame
+ * brings its own: the one it shows, that variant's look and crop, and its
+ * original for comparing. Without them, every frame shares one look. */
+export function switchRawFrame(s: UnifiedState, frame: number): UnifiedState {
+  const raws = stateRaws(s);
+  const at = Math.max(1, Math.min(raws.length, frame));
+  if (at === s.crop) return s;
+  const moved = { ...s, crop: at, created: 0 };
+  const versions = raws[at - 1].versions;
+  if (!s.versioned || !versions?.length) return moved;
+  const activeVersion = Math.max(0, Math.min(versions.length - 1, raws[at - 1].activeVersion ?? 0));
+  const shown = versions[activeVersion];
+  return {
+    ...moved,
+    versions,
+    activeVersion,
+    filmId: shown.filmId,
+    film: cloneFilm(shown.film),
+    recipeName: shown.recipeName,
+    slot: shown.slot,
+    recipe: { ...shown.recipe },
+    filmOnly: shown.filmOnly,
+    shotCrop: shown.crop ?? FULL_CROP,
+    savedRecipe: { ...versions[0].recipe },
+    savedFilmId: versions[0].filmId,
+  };
+}
+
+export function stateSavedRecipes(s: UnifiedState): SavedRecipe[] {
+  return s.savedRecipes && s.savedRecipes.length > 0 ? s.savedRecipes : CARD_RECIPES;
+}
+
+/** A look put on the shot keeps the shot's own EXPOSURE, and its crop. */
+function withLook(
+  s: UnifiedState,
+  look: { filmId: string; film: Film; recipe: RecipeValues; recipeName: string; slot: string },
+): UnifiedState {
+  return {
+    ...s,
+    picker: null,
+    filmOnly: false,
+    filmId: look.filmId,
+    film: cloneFilm(look.film),
+    recipe: { ...look.recipe, exposure: s.recipe.exposure },
+    recipeName: look.recipeName,
+    slot: look.slot,
+  };
+}
+
+export interface CustomQuestion {
+  kind: 'apply' | 'save';
+  slot: CustomSlot;
+  at: number;
+}
+
+/** The question's words and answers; the last answer, CANCEL, is the safe one. */
+export function customQuestion(s: UnifiedState, q: CustomQuestion) {
+  const shot = s.frame?.name ?? '';
+  const held = stateSavedRecipes(s).find((r) => r.slot === q.slot);
+  if (q.kind === 'apply')
+    return {
+      title: `APPLY ${q.slot}?`,
+      message: `${held?.name ?? ''}\nTO ${shot}`,
+      answers: [{ label: 'APPLY' }, { label: 'CANCEL' }],
+      safe: 1,
+    };
+  return {
+    title: `SAVE TO ${q.slot}?`,
+    message: held ? `REPLACES ${held.name}` : shot,
+    answers: [{ label: 'SAVE', destroys: Boolean(held) }, { label: 'CANCEL' }],
+    safe: 1,
+  };
+}
+
+/** A question's answer given: APPLY or SAVE acts, CANCEL leaves the shot as it was. */
+export function answerCustomQuestion(s: UnifiedState, at: number): UnifiedState {
+  const q = s.ask;
+  const closed = { ...s, ask: null };
+  if (!q || at !== 0) return closed;
+  return q.kind === 'apply' ? applyCustomSlot(closed, q.slot) : saveToCustomSlot(closed, q.slot);
+}
+
+/** The custom setting saved in a slot, applied to the shot. */
+export function applyCustomSlot(s: UnifiedState, slot: CustomSlot): UnifiedState {
+  const chosen = stateSavedRecipes(s).find((r) => r.slot === slot);
+  if (!chosen) return s;
+  const entry = s.films.find((f) => f.id === chosen.filmId) ?? s.films[0];
+  return withLook(s, {
+    filmId: entry.id,
+    film: entry.film,
+    recipe: chosen.recipe,
+    recipeName: chosen.name,
+    slot,
+  });
+}
+
+/** The look of another frame on the SD card, applied to the shot. */
+export function copyFromSource(s: UnifiedState, index: number): UnifiedState {
+  const from = s.copySources?.[index];
+  if (!from) return { ...s, picker: null };
+  return {
+    ...withLook(s, {
+      filmId: from.filmId,
+      film: from.film,
+      recipe: from.recipe,
+      recipeName: from.recipeName,
+      slot: s.slot,
+    }),
+    copiedFrom: index,
+  };
+}
+
+/** The shot's look saved into a custom setting. */
+export function saveToCustomSlot(s: UnifiedState, slot: CustomSlot): UnifiedState {
+  const saved: SavedRecipe = {
+    slot,
+    name: s.recipeName,
+    author: s.recipeAuthor,
+    filmId: s.filmId,
+    recipe: { ...s.recipe },
+  };
+  const others = stateSavedRecipes(s).filter((r) => r.slot !== slot);
+  const savedRecipes = CUSTOM_SLOTS.flatMap((c) =>
+    c === slot ? [saved] : others.filter((r) => r.slot === c),
+  );
+  return { ...s, picker: null, savedRecipes, slot, savedSlot: slot };
 }
 
 export function isFilmDirty(s: UnifiedState): boolean {
@@ -1354,7 +1867,7 @@ export function sectionOfFocus(focus: FocusTarget): RailId {
     case 'rail':
       return focus.id;
     case 'raw':
-      return 'raw';
+      return isCropItem(focus.item) ? 'crop' : 'raw';
     case 'recipe':
       return 'recipe';
     case 'header':
@@ -1380,9 +1893,9 @@ export function sectionOfFocus(focus: FocusTarget): RailId {
 }
 
 export function visibleTopSections(s: UnifiedState): TopSection[] {
-  return s.mode === 'raw'
-    ? ['raw', 'recipe', 'film', 'light', 'color', 'detail', 'effects']
-    : ['recipe', 'film', 'light', 'color', 'detail', 'effects'];
+  const rest: TopSection[] = ['recipe', 'film', 'light', 'color', 'detail', 'effects'];
+  if (s.mode !== 'raw') return rest;
+  return s.shotCrop ? ['raw', 'crop', ...rest] : ['raw', ...rest];
 }
 
 export function visibleRailIds(s: UnifiedState): RailId[] {
@@ -1442,6 +1955,7 @@ export function createInitialState(over: Partial<UnifiedState> = {}): UnifiedSta
     film: over.film ? cloneFilm(over.film) : cloneFilm(entry.film),
     collapsed: {
       raw: false,
+      crop: false,
       recipe: true,
       film: true,
       light: false,
@@ -1598,22 +2112,54 @@ export function applySwitchModalChoice(
   };
 }
 
+function reflectTarget(s: UnifiedState): {
+  recipe: RecipeValues;
+  filmId: string;
+  film: Film;
+  recipeName: string;
+  slot: string;
+} {
+  const frame = s.mode === 'raw' ? activeRawFrame(s) : undefined;
+  const targetFilmId = frame?.filmId ?? s.filmId;
+  const entry = s.films.find((f) => f.id === targetFilmId) ?? activeFilmEntry(s);
+  return {
+    recipe: frame?.recipe ? { ...frame.recipe } : { ...BASE_RECIPE },
+    filmId: entry.id,
+    film: cloneFilm(entry.film),
+    recipeName: frame?.recipeName ?? s.recipeName,
+    slot: frame?.slot !== undefined ? frame.slot : s.slot,
+  };
+}
+
 export function requestReflectShootingCond(s: UnifiedState): UnifiedState {
   const hasRawEdits = s.raw.some((v, i) => v !== RAW_DEFAULT[i]);
   if (isRecipeDirty(s) || isFilmDirty(s) || hasRawEdits) {
     return { ...s, reflectModal: { focus: 0 } };
   }
-  return { ...s, raw: [...RAW_DEFAULT], recipe: { ...BASE_RECIPE }, reflectModal: null };
+  const target = reflectTarget(s);
+  return {
+    ...s,
+    raw: [...RAW_DEFAULT],
+    recipe: target.recipe,
+    filmId: target.filmId,
+    film: target.film,
+    recipeName: target.recipeName,
+    slot: target.slot,
+    reflectModal: null,
+  };
 }
 
 export function applyReflectModalChoice(s: UnifiedState, replace: boolean): UnifiedState {
   if (!replace) return { ...s, reflectModal: null };
-  const baseEntry = activeFilmEntry(s);
+  const target = reflectTarget(s);
   return {
     ...s,
     raw: [...RAW_DEFAULT],
-    recipe: { ...BASE_RECIPE },
-    film: cloneFilm(baseEntry.film),
+    recipe: target.recipe,
+    filmId: target.filmId,
+    film: target.film,
+    recipeName: target.recipeName,
+    slot: target.slot,
     reflectModal: null,
   };
 }
@@ -1876,16 +2422,20 @@ function linearStops(s: UnifiedState): FocusTarget[] {
   const stops: FocusTarget[] = [];
   if (s.mode === 'raw') stops.push({ kind: 'header', section: 'raw' });
   if (s.mode === 'raw' && !s.collapsed.raw) {
-    for (const item of RAW_GRID.flat()) stops.push({ kind: 'raw', item });
+    for (const item of (s.frame ? FRAME_GRID : rawGridFor(s)).flat())
+      stops.push({ kind: 'raw', item });
+  }
+  if (s.mode === 'raw' && s.shotCrop) {
+    stops.push({ kind: 'header', section: 'crop' });
+    if (!s.collapsed.crop) for (const item of CROP_GRID.flat()) stops.push({ kind: 'raw', item });
   }
   stops.push({ kind: 'header', section: 'recipe' });
   if (!s.collapsed.recipe) {
-    for (const item of RECIPE_GRID.flat()) stops.push({ kind: 'recipe', item });
+    for (const item of recipeGridOf(s).flat()) stops.push({ kind: 'recipe', item });
   }
   stops.push({ kind: 'header', section: 'film' });
   stops.push({ kind: 'film-tiles' });
   if (!s.collapsed.film) {
-    for (const action of FILM_GRID.flat()) stops.push({ kind: 'film-action', action });
     stops.push({ kind: 'film-tool-header', tool: 'curve' }, { kind: 'film-curve' });
     stops.push(
       { kind: 'film-tool-header', tool: 'chroma' },
@@ -1902,13 +2452,13 @@ function linearStops(s: UnifiedState): FocusTarget[] {
       { kind: 'film-mix', row: 'numbers' },
     );
     stops.push({ kind: 'film-tool-header', tool: 'luma' }, { kind: 'film-luma' });
+    for (const action of filmGridFor(s).flat()) stops.push({ kind: 'film-action', action });
   }
   for (const group of SETTING_GROUPS) {
     stops.push({ kind: 'header', section: group });
     if (!s.collapsed[group]) {
-      for (const setting of RECIPE_SETTINGS) {
-        if (setting.group === group) stops.push({ kind: 'setting', id: setting.id });
-      }
+      for (const setting of settingsIn(group, !!s.frame))
+        stops.push({ kind: 'setting', id: setting.id });
     }
   }
   return stops;
@@ -1916,6 +2466,7 @@ function linearStops(s: UnifiedState): FocusTarget[] {
 
 /** The grid of menu rows the focus is in, and where in it. */
 function gridAt(
+  s: UnifiedState,
   focus: FocusTarget,
 ):
   | { rows: unknown[][]; row: number; column: number; focus: (cell: unknown) => FocusTarget }
@@ -1930,17 +2481,18 @@ function gridAt(
       focus: (c: unknown) => make(c as T),
     };
   };
-  if (focus.kind === 'raw') return locate(RAW_GRID, focus.item, (item) => ({ kind: 'raw', item }));
+  if (focus.kind === 'raw')
+    return locate(rawGridOf(s, focus.item), focus.item, (item) => ({ kind: 'raw', item }));
   if (focus.kind === 'recipe')
-    return locate(RECIPE_GRID, focus.item, (item) => ({ kind: 'recipe', item }));
+    return locate(recipeGridOf(s), focus.item, (item) => ({ kind: 'recipe', item }));
   if (focus.kind === 'film-action')
-    return locate(FILM_GRID, focus.action, (action) => ({ kind: 'film-action', action }));
+    return locate(filmGridFor(s), focus.action, (action) => ({ kind: 'film-action', action }));
   return undefined;
 }
 
 /** LEFT or RIGHT inside a grid of menu rows: the cell beside, in the same row. */
-function gridSide(focus: FocusTarget, step: number): FocusTarget {
-  const grid = gridAt(focus);
+function gridSide(s: UnifiedState, focus: FocusTarget, step: number): FocusTarget {
+  const grid = gridAt(s, focus);
   if (!grid) return focus;
   const row = grid.rows[grid.row];
   return grid.focus(row[Math.max(0, Math.min(row.length - 1, grid.column + step))]);
@@ -1955,14 +2507,21 @@ export function enterSection(s: UnifiedState, id: RailId): UnifiedState {
     return {
       ...s,
       collapsed: { ...s.collapsed, raw: false },
-      focus: { kind: 'raw', item: 'strip' },
+      focus: { kind: 'raw', item: s.versioned && !s.frame ? 'version' : 'strip' },
+      scrollTo: undefined,
+    };
+  if (id === 'crop')
+    return {
+      ...s,
+      collapsed: { ...s.collapsed, crop: false },
+      focus: { kind: 'raw', item: 'aspect' },
       scrollTo: undefined,
     };
   if (id === 'recipe')
     return {
       ...s,
       collapsed: { ...s.collapsed, recipe: false },
-      focus: { kind: 'recipe', item: 'name' },
+      focus: { kind: 'recipe', item: recipeGridOf(s)[0][0] },
       scrollTo: undefined,
     };
   if (id === 'film') return { ...s, focus: { kind: 'film-tiles' }, scrollTo: undefined };
@@ -1994,7 +2553,7 @@ export function enterSection(s: UnifiedState, id: RailId): UnifiedState {
       focus: { kind: 'film-luma' },
       scrollTo: undefined,
     };
-  const first = RECIPE_SETTINGS.find((r) => r.group === id);
+  const first = settingsIn(id, !!s.frame)[0];
   return {
     ...s,
     filmOnly: false,
@@ -2006,10 +2565,76 @@ export function enterSection(s: UnifiedState, id: RailId): UnifiedState {
 
 /* ---- Main key handler ------------------------------------------------------------ */
 
+/** The framing guideline CROP draws until another is chosen. */
+const DEFAULT_GUIDE = Math.max(
+  0,
+  GUIDES.findIndex((g) => g.id === 'grid9'),
+);
+export const cropGuideOf = (s: UnifiedState) => s.cropGuide ?? DEFAULT_GUIDE;
+
+/** CROP's rows: ◀▶ and the rear dial change the shape, the guideline and
+ * the angle; OK acts on the rest. */
+function pressCropRow(s: UnifiedState, crop: Crop, item: CropItem, key: CameraKey): UnifiedState {
+  const by = key === 'right' || key === 'dial+' ? 1 : key === 'left' || key === 'dial-' ? -1 : 0;
+  const set = (shotCrop: Crop) => ({ ...s, shotCrop });
+  if (by && item === 'aspect') {
+    const at = Math.max(
+      0,
+      ASPECTS.findIndex((a) => a.id === crop.aspect),
+    );
+    return set(withAspect(crop, ASPECTS[Math.max(0, Math.min(ASPECTS.length - 1, at + by))].id));
+  }
+  if (by && item === 'guide')
+    return { ...s, cropGuide: Math.max(0, Math.min(GUIDES.length - 1, cropGuideOf(s) + by)) };
+  if (by && item === 'angle') return set(straightened(crop, crop.angle + by * ANGLE_STEP));
+  if (key === 'left' || key === 'right')
+    return { ...s, focus: gridSide(s, { kind: 'raw', item }, by) };
+  if (key !== 'ok') return s;
+  switch (item) {
+    case 'rotl':
+    case 'rotr':
+      return set(turned(crop, item === 'rotl' ? -1 : 1));
+    case 'flip':
+      return set({ ...crop, flip: !crop.flip });
+    case 'position':
+    case 'size':
+      return { ...s, cropAdjust: item === 'size' ? 'size' : 'move' };
+    case 'uncrop':
+      return set(FULL_CROP);
+    default:
+      return s;
+  }
+}
+
+/** POSITION and SIZE have the whole frame: OK turns the pad between moving
+ * and resizing the crop, BACK is done. */
+function pressCropAdjust(s: UnifiedState, crop: Crop, key: CameraKey): UnifiedState {
+  if (key === 'ok') return { ...s, cropAdjust: s.cropAdjust === 'size' ? 'move' : 'size' };
+  if (key === 'back') return { ...s, cropAdjust: undefined };
+  const by =
+    key === 'dial-'
+      ? 'rear-'
+      : key === 'dial+'
+        ? 'rear+'
+        : key === 'q' || key === 'fn'
+          ? null
+          : key;
+  if (by === null || by === 'play') return s;
+  return { ...s, shotCrop: adjusted(crop, by, s.cropAdjust === 'size') };
+}
+
+/** The front dial while the crop is adjusted: a FREE crop's height, or a
+ * fixed one's angle. */
+export function turnFrontDialOnCrop(s: UnifiedState, by: 1 | -1): UnifiedState {
+  if (!s.cropAdjust || !s.shotCrop) return s;
+  return { ...s, shotCrop: adjusted(s.shotCrop, by > 0 ? 'front+' : 'front-', false) };
+}
+
 export function press(s: UnifiedState, key: CameraKey): UnifiedState {
   if (s.keyboard) return pressKeyboard(s, s.keyboard, key);
   if (s.pad) return pressPad(s, s.pad, key);
   if (s.qr) return key === 'ok' || key === 'back' ? { ...s, qr: null } : s;
+  if (s.cropAdjust && s.shotCrop) return pressCropAdjust(s, s.shotCrop, key);
 
   /* The SETTING CONTROL menu: OK opens the choice of the row under the cursor. */
   if (s.control && !s.picker) {
@@ -2063,6 +2688,18 @@ export function press(s: UnifiedState, key: CameraKey): UnifiedState {
     return s;
   }
 
+  /* APPLY C3? and SAVE TO C3?: BACK gives the safe answer. */
+  if (s.ask) {
+    const n = customQuestion(s, s.ask).answers.length;
+    if (key === 'up' || key === 'left' || key === 'dial-')
+      return { ...s, ask: { ...s.ask, at: Math.max(0, s.ask.at - 1) } };
+    if (key === 'down' || key === 'right' || key === 'dial+')
+      return { ...s, ask: { ...s.ask, at: Math.min(n - 1, s.ask.at + 1) } };
+    if (key === 'ok') return answerCustomQuestion(s, s.ask.at);
+    if (key === 'back') return answerCustomQuestion(s, customQuestion(s, s.ask).safe);
+    return s;
+  }
+
   /* Pickers. */
   if (s.picker) {
     const p = s.picker;
@@ -2070,31 +2707,47 @@ export function press(s: UnifiedState, key: CameraKey): UnifiedState {
       p.kind === 'copy'
         ? copySources(s.film, p.tool).length
         : p.kind === 'open-recipe'
-          ? CARD_RECIPES.length
-          : p.kind === 'compare'
-            ? BASES.length + 1
-            : p.kind === 'auto-update'
-              ? AUTO_UPDATE.length
-              : p.kind === 'protect'
-                ? PROTECT.length
-                : p.kind === 'move'
-                  ? PLACES.length
-                  : p.kind === 'control'
-                    ? SETTING_CONTROL_CHOICES.length
-                    : p.kind === 'raw-option'
-                      ? (RAW_OPTIONS[p.index]?.values.length ?? 0)
-                      : ((
-                          RECIPE_SETTINGS.find((r) => r.id === p.settingId) as
-                            | ChoiceSetting
-                            | undefined
-                        )?.choices.length ?? 0);
+          ? stateSavedRecipes(s).length
+          : p.kind === 'save-to'
+            ? CUSTOM_SLOTS.length
+            : p.kind === 'copy-frame'
+              ? (s.copySources?.length ?? 0)
+              : p.kind === 'frame-actions'
+                ? frameActions(s).length
+                : p.kind === 'compare'
+                  ? BASES.length + 1
+                  : p.kind === 'auto-update'
+                    ? AUTO_UPDATE.length
+                    : p.kind === 'protect'
+                      ? PROTECT.length
+                      : p.kind === 'move'
+                        ? PLACES.length
+                        : p.kind === 'control'
+                          ? SETTING_CONTROL_CHOICES.length
+                          : p.kind === 'raw-option'
+                            ? (RAW_OPTIONS[p.index]?.values.length ?? 0)
+                            : ((
+                                RECIPE_SETTINGS.find((r) => r.id === p.settingId) as
+                                  | ChoiceSetting
+                                  | undefined
+                              )?.choices.length ?? 0);
+    if (p.kind === 'frame-actions') {
+      /* Actions with nothing to do are dim and the focus passes over them. */
+      const by = pickerStep(1, 3, key, 1);
+      if (by !== undefined) {
+        const rows = frameActions(s);
+        let at = p.at + by - 1;
+        while (at >= 0 && at < rows.length && rows[at].dim) at += by - 1;
+        return at >= 0 && at < rows.length ? { ...s, picker: { ...p, at } } : s;
+      }
+    }
     const at = pickerStep(p.at, count, key, 1);
     if (at !== undefined) return { ...s, picker: { ...p, at } };
     if (key === 'back') return { ...s, picker: null };
     if (key === 'ok') {
       if (p.kind === 'copy') return { ...s, picker: null, film: copyChoice(s.film, p.tool, p.at) };
       if (p.kind === 'open-recipe') {
-        const chosen = CARD_RECIPES[p.at];
+        const chosen = stateSavedRecipes(s)[p.at];
         if (!chosen) return { ...s, picker: null };
         const entry = s.films.find((f) => f.id === chosen.filmId) ?? s.films[0];
         return {
@@ -2109,6 +2762,13 @@ export function press(s: UnifiedState, key: CameraKey): UnifiedState {
           filmId: entry.id,
           film: cloneFilm(entry.film),
         };
+      }
+      if (p.kind === 'save-to')
+        return { ...s, picker: null, ask: { kind: 'save', slot: CUSTOM_SLOTS[p.at], at: 1 } };
+      if (p.kind === 'copy-frame') return copyFromSource(s, p.at);
+      if (p.kind === 'frame-actions') {
+        const row = frameActions(s)[p.at];
+        return row && !row.dim ? runFrameAction(s, row) : s;
       }
       if (p.kind === 'compare') {
         return {
@@ -2298,7 +2958,7 @@ export function press(s: UnifiedState, key: CameraKey): UnifiedState {
   /* UP / DOWN moves between vertical focus stops. */
   if (key === 'up' || key === 'down') {
     const stops = linearStops(s);
-    const grid = gridAt(s.focus);
+    const grid = gridAt(s, s.focus);
     if (grid) {
       const row = grid.rows[grid.row + (key === 'up' ? -1 : 1)];
       if (row) {
@@ -2323,14 +2983,22 @@ export function press(s: UnifiedState, key: CameraKey): UnifiedState {
   /* Horizontal / OK interactions per focused item. */
   const f = s.focus;
   if (f.kind === 'raw') {
+    if (isCropItem(f.item)) return s.shotCrop ? pressCropRow(s, s.shotCrop, f.item, key) : s;
     if (f.item === 'strip') {
+      /* A shot opened from playback names itself here; its editor opens
+         the edit's actions from the row. */
+      if (s.frame) return key === 'ok' ? openFrameActions(s) : s;
       if (key === 'ok') return { ...s, focus: { kind: 'raw', item: 'create' } };
-      return { ...s, crop: Math.max(1, Math.min(RAWS.length, s.crop + step)), created: 0 };
+      return switchRawFrame(s, s.crop + step);
     }
-    if (key === 'left' || key === 'right') return { ...s, focus: gridSide(f, step) };
+    if (key === 'left' || key === 'right') return { ...s, focus: gridSide(s, f, step) };
     if (key !== 'ok') return s;
-    if (f.item === 'reflect') return requestReflectShootingCond(s);
+    if (f.item === 'reflect') return s.frame ? revertToAsShot(s) : requestReflectShootingCond(s);
     if (f.item === 'create') return { ...s, created: s.crop };
+    if (f.item === 'newVersion') return s;
+    if (f.item === 'createAll' || f.item === 'createPicked') {
+      return { ...s, created: s.crop, createdAll: true };
+    }
     if (typeof f.item === 'number') {
       return { ...s, picker: { kind: 'raw-option', index: f.item, at: s.raw[f.item] ?? 0 } };
     }
@@ -2338,7 +3006,7 @@ export function press(s: UnifiedState, key: CameraKey): UnifiedState {
   }
 
   if (f.kind === 'recipe') {
-    if (key === 'left' || key === 'right') return { ...s, focus: gridSide(f, step) };
+    if (key === 'left' || key === 'right') return { ...s, focus: gridSide(s, f, step) };
     if (key !== 'ok') return s;
     switch (f.item) {
       case 'name':
@@ -2371,6 +3039,28 @@ export function press(s: UnifiedState, key: CameraKey): UnifiedState {
         return { ...s, picker: { kind: 'open-recipe', at: 0 } };
       case 'share':
         return { ...s, qr: 'recipe' };
+      default:
+        if (!s.versioned) return s;
+        if (isCustomSlot(f.item))
+          return stateSavedRecipes(s).some((r) => r.slot === f.item)
+            ? { ...s, ask: { kind: 'apply', slot: f.item, at: 1 } }
+            : s;
+        if (f.item === 'saveto') {
+          return {
+            ...s,
+            picker: {
+              kind: 'save-to',
+              at: Math.max(0, CUSTOM_SLOTS.indexOf(s.slot as CustomSlot)),
+            },
+          };
+        }
+        if (f.item === 'copyframe')
+          return { ...s, picker: { kind: 'copy-frame', at: s.copiedFrom ?? 0 } };
+        if (f.item === 'copylast' && s.copiedFrom !== undefined) {
+          return copyFromSource(s, s.copiedFrom);
+        }
+        /* A frame's rows act through its editor. */
+        return s;
     }
   }
 
@@ -2394,7 +3084,7 @@ export function press(s: UnifiedState, key: CameraKey): UnifiedState {
   }
 
   if (f.kind === 'film-action') {
-    if (key === 'left' || key === 'right') return { ...s, focus: gridSide(f, step) };
+    if (key === 'left' || key === 'right') return { ...s, focus: gridSide(s, f, step) };
     if (key !== 'ok') return s;
     const entry = activeFilmEntry(s);
     switch (f.action) {

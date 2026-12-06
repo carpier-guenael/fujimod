@@ -363,6 +363,41 @@ fn identity(request: &Request, plan: &Plan) -> Result<String, OpenError> {
         })?;
         part(&Sha256::digest(&bytes));
     }
+    // A boot to REC writes the picture into the camera's memory, so a picture
+    // the request names is part of the saved boot's inputs. A request that
+    // names none shows the flat stand-in, which the key's absence of a picture
+    // part records.
+    if let Some(picture) = &request.picture {
+        use fujimod_emulator_session::ScenePicture;
+        part(b"picture");
+        match picture {
+            ScenePicture::Flat => part(b"flat"),
+            ScenePicture::Bars => part(b"bars"),
+            ScenePicture::Live(source) => {
+                part(b"live");
+                part(source.as_bytes());
+            }
+            ScenePicture::Bmp(file) => {
+                let bytes = std::fs::read(file).map_err(|failure| {
+                    OpenError::at(Stage::BootRom, format!("{}: {failure}", file.display()))
+                })?;
+                part(b"bmp");
+                part(&Sha256::digest(&bytes));
+            }
+            ScenePicture::BmpBytes(bytes) => {
+                part(b"bmp");
+                part(&Sha256::digest(bytes));
+            }
+        }
+    }
+    if let Some(stops) = request.picture_ev {
+        part(b"picture_ev");
+        part(&stops.to_bits().to_le_bytes());
+    }
+    if let Some(focus) = request.picture_focus {
+        part(b"picture_focus");
+        part(format!("{focus:?}").as_bytes());
+    }
     for (slot, card) in [
         ("sd_card", Some(request.cards.first())),
         ("sd_card_2", request.cards.sd_card_2.clone()),

@@ -1,12 +1,14 @@
 import PHOTO from '../../../engine/assets/default-scene.png';
-import { Show, createEffect, createSignal, onSettled } from 'solid-js';
+import { Show, createEffect, createSignal } from 'solid-js';
 import type { JSX } from '@solidjs/web';
+import { cropView, isFullFrame, type Crop } from './crop';
 
 import {
   CLARITY_STEPS,
   H,
   LEVELS,
   NEUTRAL_KNOTS,
+  PICTURE_LEFT,
   RAWS,
   W,
   ZERO_TILT,
@@ -17,8 +19,11 @@ import {
   decode,
   handlesOf,
   mixMatrix,
+  stateRaws,
   type Film,
+  type RawFrame,
   type RecipeValues,
+  type UnifiedState,
 } from './model';
 
 export interface Source {
@@ -29,26 +34,48 @@ export interface Source {
 
 export const DECODE = Array.from({ length: 256 }, (_, v) => decode(v / 255));
 
-const sources = new Map<number, Promise<Source>>();
+/** The picture the editor develops: a photo, and the part of it in view
+ * (zoomed in around x and y, or the whole frame). */
+export interface Shot {
+  photo: string;
+  zoom: number;
+  x: number;
+  y: number;
+}
 
-/** Crop 0 is live view; crop n is RAWS[n - 1]. */
-export function source(crop = 0): Promise<Source> {
-  const cached = sources.get(crop);
+/** A RAW frame's shot: its own photo, or a part of the sample scene. */
+export function shotOfFrame(raw: RawFrame): Shot {
+  return { photo: raw.src ?? PHOTO, zoom: raw.zoom ?? 1, x: raw.x ?? 0.5, y: raw.y ?? 0.5 };
+}
+
+/** What the editor shows: the frame it was opened on, a RAW frame, or live
+ * view. */
+export function shotOf(s: UnifiedState): Shot {
+  if (s.frame) return { photo: s.frame.photo, zoom: 1, x: 0.5, y: 0.5 };
+  const raw = s.mode === 'raw' ? stateRaws(s)[s.crop - 1] : undefined;
+  return raw ? shotOfFrame(raw) : { photo: PHOTO, zoom: 1, x: 0.5, y: 0.5 };
+}
+
+const sources = new Map<string, Promise<Source>>();
+
+export function source(shot: Shot): Promise<Source> {
+  const key = JSON.stringify(shot);
+  const cached = sources.get(key);
   if (cached) return cached;
   const promise = new Promise<Source>((resolve) => {
     const image = new Image();
+    image.crossOrigin = 'anonymous';
     image.onload = () => {
       const canvas = document.createElement('canvas');
       canvas.width = W;
       canvas.height = H;
       const context = canvas.getContext('2d');
       if (!context) throw new Error('No 2D context');
-      const raw = RAWS[crop - 1];
-      const scale = Math.max(W / image.width, H / image.height) * (raw?.zoom ?? 1);
+      const scale = Math.max(W / image.width, H / image.height) * shot.zoom;
       const w = image.width * scale;
       const h = image.height * scale;
-      const x = raw ? Math.min(0, Math.max(W - w, W / 2 - raw.x * w)) : (W - w) / 2;
-      const y = raw ? Math.min(0, Math.max(H - h, H / 2 - raw.y * h)) : (H - h) / 2;
+      const x = Math.min(0, Math.max(W - w, W / 2 - shot.x * w));
+      const y = Math.min(0, Math.max(H - h, H / 2 - shot.y * h));
       context.drawImage(image, x, y, w, h);
       const pixels = context.getImageData(0, 0, W, H).data;
       const histogram = Array.from({ length: 64 }, () => 0);
@@ -62,10 +89,36 @@ export function source(crop = 0): Promise<Source> {
       const peak = Math.max(1, ...histogram);
       resolve({ pixels, histogram: histogram.map((n) => Math.sqrt(n / peak)) });
     };
-    image.src = PHOTO;
+    image.src = shot.photo;
   });
-  sources.set(crop, promise);
+  sources.set(key, promise);
   return promise;
+}
+
+/** Render a developed 720x480 JPEG data URL for exporting back to Playback. */
+export async function developFrameToDataUrl(
+  film: Film,
+  recipe: RecipeValues,
+  filmOnly: boolean,
+  crop: number,
+  frame?: RawFrame,
+): Promise<string> {
+  const raw = frame ?? (crop > 0 ? RAWS[crop - 1] : undefined);
+  const src = await source(raw ? shotOfFrame(raw) : { photo: PHOTO, zoom: 1, x: 0.5, y: 0.5 });
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const context = canvas.getContext('2d');
+  if (!context) return frame?.src ?? PHOTO;
+  const out = context.createImageData(W, H);
+  develop(film, recipe, filmOnly, src, out);
+  context.putImageData(out, 0, 0);
+  drawOverlays(context, recipe, filmOnly);
+  try {
+    return canvas.toDataURL('image/jpeg', 0.92);
+  } catch {
+    return frame?.src ?? PHOTO;
+  }
 }
 
 const NEUTRAL_LUT = (() => {
@@ -115,7 +168,13 @@ function channelLuts(f: Film) {
   return luts;
 }
 
-function develop(f: Film, recipe: RecipeValues, filmOnly: boolean, src: Source, out: ImageData) {
+export function develop(
+  f: Film,
+  recipe: RecipeValues,
+  filmOnly: boolean,
+  src: Source,
+  out: ImageData,
+) {
   const [lutR, lutG, lutB] = channelLuts(f);
   const m = mixMatrix(f);
   const [a00, a01, a10, a11] = chromaMatrix(f);
@@ -217,7 +276,11 @@ function develop(f: Film, recipe: RecipeValues, filmOnly: boolean, src: Source, 
   }
 }
 
-function drawOverlays(context: CanvasRenderingContext2D, recipe: RecipeValues, filmOnly: boolean) {
+export function drawOverlays(
+  context: CanvasRenderingContext2D,
+  recipe: RecipeValues,
+  filmOnly: boolean,
+) {
   if (filmOnly) return;
   const borders = recipe.borders ?? 0;
   if (borders > 0) {
@@ -247,21 +310,23 @@ function Canvas(props: {
   film: Film;
   recipe: RecipeValues;
   filmOnly: boolean;
-  crop: number;
+  shot: Shot;
   style?: JSX.CSSProperties;
 }) {
   let canvas: HTMLCanvasElement | undefined;
-  const [src, setSrc] = createSignal<{ crop: number; source: Source }>();
+  const [src, setSrc] = createSignal<{ shot: Shot; source: Source }>();
   let frame = 0;
   /* One output buffer for the canvas's life, and what was last developed into it: moving the
      focus or opening a section changes neither, and develops nothing. */
   let out: ImageData | undefined;
   let last: readonly unknown[] = [];
 
+  /* A new Shot with the same values is the same picture: nothing reloads. */
   createEffect(
-    () => props.crop,
-    (crop) => {
-      void source(crop).then((s) => setSrc({ crop, source: s }));
+    () => JSON.stringify(props.shot),
+    (key) => {
+      const shot = JSON.parse(key) as Shot;
+      void source(shot).then((s) => setSrc({ shot, source: s }));
     },
   );
 
@@ -295,35 +360,170 @@ function Canvas(props: {
   );
 }
 
+export function clampPreviewPan(
+  pan: readonly [number, number],
+  zoom: number,
+  panelHidden: boolean,
+): [number, number] {
+  if (zoom <= 1) return [0.5, 0.5];
+  const vpLeft = panelHidden ? 0 : PICTURE_LEFT;
+  const vcx = vpLeft + (W - vpLeft) / 2;
+  const pw = W * zoom;
+  const ph = H * zoom;
+  const minCx = vcx / pw;
+  const maxCx = 1 - (W - vcx) / pw;
+  const minCy = H / 2 / ph;
+  const maxCy = 1 - minCy;
+  return [Math.max(minCx, Math.min(maxCx, pan[0])), Math.max(minCy, Math.min(maxCy, pan[1]))];
+}
+
+export function previewTransformMetrics(
+  zoom: number,
+  pan: readonly [number, number],
+  panelHidden: boolean,
+): { scale: number; tx: number; ty: number; cx: number; cy: number } {
+  const z = Math.max(1, zoom);
+  const [cx, cy] = clampPreviewPan(pan, z, panelHidden);
+  if (z <= 1) {
+    return { scale: 1, tx: 0, ty: 0, cx: 0.5, cy: 0.5 };
+  }
+  const vpLeft = panelHidden ? 0 : PICTURE_LEFT;
+  const vcx = vpLeft + (W - vpLeft) / 2;
+  const vcy = H / 2;
+  return { scale: z, tx: vcx - cx * W * z, ty: vcy - cy * H * z, cx, cy };
+}
+
 export function Picture(props: {
   film: Film;
   recipe: RecipeValues;
   filmOnly: boolean;
-  crop: number;
+  shot: Shot;
+  previewZoom?: number;
+  previewPan?: readonly [number, number];
+  /** Disable transform easing during active touch pinch/drag for 1:1 responsiveness. */
+  interacting?: boolean;
+  /** Full-screen peek mode (affects zoom anchor & pan bounds). */
+  panelHidden?: boolean;
   compare?: { film: Film; recipe: RecipeValues; split: number };
+  /** The version's crop, drawn as it cuts the photo. */
+  crop?: Crop;
 }) {
+  const previewSrc = () => props.shot.photo;
+  const metrics = () =>
+    previewTransformMetrics(
+      props.previewZoom ?? 1,
+      props.previewPan ?? [0.5, 0.5],
+      Boolean(props.panelHidden),
+    );
+
+  const stageStyle = (): JSX.CSSProperties => {
+    const m = metrics();
+    return {
+      '--stage-tx': `${m.tx}px`,
+      '--stage-ty': `${m.ty}px`,
+      'transform-origin': '0 0',
+      transform: `translate(${m.tx}px, ${m.ty}px) scale(${m.scale})`,
+      transition: props.interacting ? 'none' : 'transform 220ms cubic-bezier(0.2, 0.85, 0.25, 1)',
+    };
+  };
+
+  // Map screen-space compare split X into the stage's 720px coordinate space
+  const compareClipX = (screenSplit: number): number => {
+    const m = metrics();
+    return Math.max(0, Math.min(W, (screenSplit - m.tx) / m.scale));
+  };
+
   return (
-    <>
-      <Canvas film={props.film} recipe={props.recipe} filmOnly={props.filmOnly} crop={props.crop} />
-      <Show when={props.compare}>
-        {(c) => (
-          <Canvas
-            film={c().film}
-            recipe={c().recipe}
-            filmOnly={props.filmOnly}
-            crop={props.crop}
-            style={{ 'clip-path': `inset(0 0 0 ${c().split}px)` }}
+    <div class="absolute inset-0 overflow-hidden bg-black">
+      <div
+        class="absolute top-0 left-0"
+        style={{
+          width: `${W}px`,
+          height: `${H}px`,
+          ...stageStyle(),
+        }}
+      >
+        <Cropped crop={props.crop}>
+          <img
+            src={previewSrc()}
+            alt=""
+            draggable={false}
+            class="pointer-events-none absolute inset-0 h-full w-full object-cover"
           />
-        )}
-      </Show>
-    </>
+          <Canvas
+            film={props.film}
+            recipe={props.recipe}
+            filmOnly={props.filmOnly}
+            shot={props.shot}
+          />
+        </Cropped>
+        <Show when={props.compare}>
+          {(c) => (
+            <div
+              class="absolute inset-0"
+              style={{ 'clip-path': `inset(0 0 0 ${compareClipX(c().split)}px)` }}
+            >
+              <Cropped crop={props.crop}>
+                <Canvas
+                  film={c().film}
+                  recipe={c().recipe}
+                  filmOnly={props.filmOnly}
+                  shot={props.shot}
+                />
+              </Cropped>
+            </div>
+          )}
+        </Show>
+      </div>
+    </div>
   );
 }
 
-export function useHistogram() {
+/** The photo's 720 by 480 frame as its crop shows it, fitted to the same
+ * frame: straightened, cut, turned and mirrored. */
+function Cropped(props: { crop?: Crop; children: JSX.Element }) {
+  const view = () => (props.crop && !isFullFrame(props.crop) ? props.crop : undefined);
+  return (
+    <Show when={view()} fallback={props.children}>
+      {(crop) => {
+        const g = () => cropView(crop(), W, H);
+        return (
+          <div
+            class="absolute overflow-hidden"
+            style={{
+              width: `${g().w}px`,
+              height: `${g().h}px`,
+              left: `${(W - g().w) / 2}px`,
+              top: `${(H - g().h) / 2}px`,
+              transform: `rotate(${crop().turns * 90}deg) scaleX(${crop().flip ? -1 : 1})`,
+            }}
+          >
+            <div
+              class="absolute top-0 left-0"
+              style={{
+                width: `${W}px`,
+                height: `${H}px`,
+                'transform-origin': `${W / 2}px ${H / 2}px`,
+                transform: `translate(${g().tx}px, ${g().ty}px) scale(${g().k}) rotate(${crop().angle}deg)`,
+              }}
+            >
+              {props.children}
+            </div>
+          </div>
+        );
+      }}
+    </Show>
+  );
+}
+
+/** The input histogram of the whole frame the editor develops. */
+export function useHistogram(shot: () => Shot) {
   const [histogram, setHistogram] = createSignal<number[]>([]);
-  onSettled(() => {
-    void source().then((src) => setHistogram(src.histogram));
-  });
+  createEffect(
+    () => shot().photo,
+    (photo) => {
+      void source({ photo, zoom: 1, x: 0.5, y: 0.5 }).then((src) => setHistogram(src.histogram));
+    },
+  );
   return histogram;
 }
