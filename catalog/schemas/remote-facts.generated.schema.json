@@ -2583,8 +2583,16 @@
           ]
         },
         "readiness": {
-          "$ref": "#/$defs/ReadinessAddresses",
-          "description": "Readiness observer addresses."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReadinessAddresses"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Readiness observer addresses. Absent on firmwares whose REC-readiness\nroutine has not been located; the observer then treats REC as not\npending and relies on the other observed conditions."
         },
         "rec_mode": {
           "description": "REC mode value.",
@@ -2617,8 +2625,7 @@
         "menu_active",
         "menu_node",
         "rec_mode",
-        "setup_mode",
-        "readiness"
+        "setup_mode"
       ],
       "type": "object"
     },

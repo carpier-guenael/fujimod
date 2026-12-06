@@ -1440,8 +1440,11 @@ pub struct FirmwareObservation {
     pub rec_mode: u32,
     /// Setup mode value.
     pub setup_mode: u32,
-    /// Readiness observer addresses.
-    pub readiness: ReadinessAddresses,
+    /// Readiness observer addresses. Absent on firmwares whose REC-readiness
+    /// routine has not been located; the observer then treats REC as not
+    /// pending and relies on the other observed conditions.
+    #[serde(default)]
+    pub readiness: Option<ReadinessAddresses>,
 }
 
 /// Addresses used to check REC readiness.
