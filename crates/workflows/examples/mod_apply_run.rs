@@ -30,7 +30,7 @@ use fujimod_usb::{
 };
 use fujimod_workflows::{
     Limits,
-    mod_apply_vtable::{LiveVtable, VtableMode, apply_vtable},
+    mod_apply_vtable::{LiveVtable, VtableDevice, VtableMode, apply_vtable},
     mods_bin::ModsBin,
 };
 use std::{fs, num::NonZeroU32, time::Duration};
@@ -44,6 +44,7 @@ enum Mode {
     DryRun,
     Probe,
     Commit,
+    Status,
 }
 
 fn label(mode: Mode) -> &'static str {
@@ -51,6 +52,7 @@ fn label(mode: Mode) -> &'static str {
         Mode::DryRun => "dry-run",
         Mode::Probe => "probe",
         Mode::Commit => "commit",
+        Mode::Status => "status",
     }
 }
 
@@ -59,18 +61,19 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let path = args
         .first()
         .filter(|a| !a.starts_with("--"))
-        .ok_or("Usage: mod_apply_run MODS.BIN (--dry-run | --probe | --commit) [--firmware ID]")?;
+        .ok_or("Usage: mod_apply_run MODS.BIN (--dry-run | --probe | --commit | --status) [--firmware ID]")?;
     let modes: Vec<Mode> = args
         .iter()
         .filter_map(|a| match a.as_str() {
             "--dry-run" => Some(Mode::DryRun),
             "--probe" => Some(Mode::Probe),
             "--commit" => Some(Mode::Commit),
+            "--status" => Some(Mode::Status),
             _ => None,
         })
         .collect();
     if modes.len() != 1 {
-        return Err("Exactly one mode flag required: --dry-run | --probe | --commit".into());
+        return Err("Exactly one mode flag required: --dry-run | --probe | --commit | --status".into());
     }
     let mode = modes[0];
     let firmware_id = args
@@ -166,15 +169,57 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     println!("[{}] qualifying (camera identity + debug access)…", label(mode));
     live.qualify().await.map_err(|e| e.0)?;
 
+    // --status: read every word and classify stock / applied / other. Read-only;
+    // it does not run the applier, so it works even when the camera is already
+    // patched (which --dry-run and --commit refuse).
+    if mode == Mode::Status {
+        let mut applied = 0usize;
+        let mut stock = 0usize;
+        let mut other = 0usize;
+        for word in &mods.words {
+            let raw = live.read(word.address, 4).await.map_err(|e| e.0)?;
+            let found = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+            let tag = if found == word.new {
+                applied += 1;
+                "APPLIED"
+            } else if found == word.old {
+                stock += 1;
+                "stock  "
+            } else {
+                other += 1;
+                "OTHER  "
+            };
+            println!(
+                "  {tag} {:#010x}: found={found:#010x} old={:#010x} new={:#010x}",
+                word.address, word.old, word.new
+            );
+        }
+        println!("[status] {applied} applied, {stock} stock, {other} other (of {})", mods.words.len());
+        let finish = live.finish().await.map_err(|e| e.0);
+        if let Err(error) = session.close().await {
+            eprintln!("[warn] session close failed: {error}");
+        }
+        finish?;
+        println!("done.");
+        return Ok(());
+    }
+
     let vtable_mode = match mode {
         Mode::DryRun => VtableMode::DryRun,
         Mode::Probe => VtableMode::Probe,
         Mode::Commit => VtableMode::Commit,
+        Mode::Status => unreachable!("handled above"),
     };
     let result = apply_vtable(&mut live, &mods, vtable_mode).await;
 
-    // Always re-verify the configuration flags, whatever the apply returned.
+    // Always re-verify the configuration flags, then end the diagnostic session
+    // cleanly (C4 + release), whatever the apply returned. Without the explicit
+    // close the camera holds the session until it notices the USB handle drop,
+    // so a quick second run fails with SessionAlreadyOpen.
     let finish = live.finish().await.map_err(|e| e.0);
+    if let Err(error) = session.close().await {
+        eprintln!("[warn] session close failed: {error}");
+    }
     let report = result?;
     finish?;
 
@@ -192,6 +237,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             "[commit] OK: {} word(s) verified, {} applied via one stub execution.",
             report.words_verified, report.patches_written
         ),
+        Mode::Status => unreachable!("handled above"),
     }
     println!("done.");
     Ok(())

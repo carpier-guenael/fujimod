@@ -29,7 +29,6 @@ use crate::{
     Limits,
     bulk::{Access, check_identity},
     flash::exr2::{require_debug_access, verify_configuration_flags},
-    mod_apply::DeviceError,
     mod_stub::{StubPatch, build_stub},
     mods_bin::{ModsBin, VtableHook},
 };
@@ -38,6 +37,22 @@ use fujimod_usb::ff80::{
     Session,
     commands::diagnostic::{CommandStatus, DiagnosticTag},
 };
+
+/// A transport-level failure surfaced by a [`VtableDevice`] implementation.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("{0}")]
+pub struct DeviceError(pub String);
+
+impl From<&str> for DeviceError {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+impl From<String> for DeviceError {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
 
 /// Which stage of the dry-run → probe → commit progression to run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

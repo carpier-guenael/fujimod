@@ -12,8 +12,6 @@ mod callback;
 pub mod debug_mode;
 pub mod flash;
 pub mod install;
-pub mod mod_apply;
-pub mod mod_apply_live;
 pub mod mod_apply_vtable;
 pub mod mod_stub;
 pub mod mods_bin;

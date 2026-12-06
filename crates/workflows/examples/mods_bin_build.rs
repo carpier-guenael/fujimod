@@ -17,41 +17,52 @@ fn w(address: u32, old: u32, new: u32) -> WordEdit {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Positional OUTPUT path (default MODS.BIN); optional --iso-only to emit just
+    // the 10 ISO + TST patches that deploy-ram-mods.js used (the set proven to
+    // apply extended ISO at runtime), dropping the 14 film-sim DMA count->0
+    // patches — used to isolate whether a film-sim patch regresses extended ISO.
+    let iso_only = std::env::args().any(|a| a == "--iso-only");
     let out = std::env::args()
-        .nth(1)
+        .skip(1)
+        .find(|a| !a.starts_with("--"))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("MODS.BIN"));
 
-    let words = vec![
-        // --- ISO extension (data): enum slots are idempotent (old == new),
-        //     the value slots fill 12800 / 25600 / 51200 into stock zeros ---
+    // --- ISO extension (data): enum slots are idempotent (old == new),
+    //     the value slots fill 12800 / 25600 / 51200 into stock zeros ---
+    //     plus the four CODE flag-check fixes (TST Rn,#imm -> TST Rn,#0). This
+    //     is exactly the deploy-ram-mods.js set.
+    let mut words = vec![
         w(0x00ADA210, 0x00000007, 0x00000007),
         w(0x00ADA214, 0x00000000, 0x00003200), // ISO 12800
         w(0x00ADA218, 0x00000008, 0x00000008),
         w(0x00ADA21C, 0x00000000, 0x00006400), // ISO 25600
         w(0x00ADA220, 0x00000009, 0x00000009),
         w(0x00ADA224, 0x00000000, 0x0000C800), // ISO 51200
-        // --- ISO flag-check fixes (CODE): TST Rn,#imm -> TST Rn,#0 (force Z=1) ---
         w(0x0085C214, 0xE313013F, 0xE3130000),
         w(0x008DBB20, 0xE3130101, 0xE3130000),
         w(0x00903F48, 0xE3100101, 0xE3100000),
         w(0x00933F7C, 0xE3100103, 0xE3100000),
-        // --- film-sim DMA transfer-table count -> 0 (data) ---
-        w(0x00AEE2B4, 0x00000001, 0), // ISP curve
-        w(0x00AEE2C0, 0x00000001, 0),
-        w(0x00AEE2CC, 0x0000000F, 0),
-        w(0x00AEE5F0, 0x00000001, 0),
-        w(0x00AEE5FC, 0x00000001, 0),
-        w(0x00AEE608, 0x0000000F, 0),
-        w(0x00AEE2E4, 0x00000001, 0), // ISP chroma
-        w(0x00AEE2F0, 0x00000001, 0),
-        w(0x00AEE47C, 0x00000001, 0),
-        w(0x00AEE488, 0x00000001, 0),
-        w(0x00AEDF3C, 0x00000001, 0), // Still chroma
-        w(0x00AEDF48, 0x00000001, 0),
-        w(0x00AEDF54, 0x00000001, 0),
-        w(0x00AEDF60, 0x00000001, 0),
     ];
+    if !iso_only {
+        // --- film-sim DMA transfer-table count -> 0 (data) ---
+        words.extend([
+            w(0x00AEE2B4, 0x00000001, 0), // ISP curve
+            w(0x00AEE2C0, 0x00000001, 0),
+            w(0x00AEE2CC, 0x0000000F, 0),
+            w(0x00AEE5F0, 0x00000001, 0),
+            w(0x00AEE5FC, 0x00000001, 0),
+            w(0x00AEE608, 0x0000000F, 0),
+            w(0x00AEE2E4, 0x00000001, 0), // ISP chroma
+            w(0x00AEE2F0, 0x00000001, 0),
+            w(0x00AEE47C, 0x00000001, 0),
+            w(0x00AEE488, 0x00000001, 0),
+            w(0x00AEDF3C, 0x00000001, 0), // Still chroma
+            w(0x00AEDF48, 0x00000001, 0),
+            w(0x00AEDF54, 0x00000001, 0),
+            w(0x00AEDF60, 0x00000001, 0),
+        ]);
+    }
 
     // Vtable-hook execution facts for xt1-552, confirmed on hardware by
     // tools/deploy-ram-mods.js and verified free/readable by
