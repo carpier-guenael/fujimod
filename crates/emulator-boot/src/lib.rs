@@ -184,7 +184,8 @@ struct Observation {
     ui_mode: u64,
     system_mode: u64,
     menu_active: u64,
-    pending_mode: u64,
+    /// Absent when the firmware exposes no pending-mode flag; treated as 0.
+    pending_mode: Option<u64>,
     menu_node: u64,
     rec_mode: u32,
     setup_mode: u32,
@@ -1891,7 +1892,11 @@ fn observe(session: &Session, spec: &Prepared, presses: usize) -> Result<RecRepo
         system_mode: word(session, o.system_mode)?,
         menu_active: word(session, o.menu_active)?,
         menu_node: word(session, o.menu_node)?,
-        pending_mode: word(session, o.pending_mode)?,
+        pending_mode: o
+            .pending_mode
+            .map(|address| word(session, address))
+            .transpose()?
+            .unwrap_or(0),
         pending,
         setup_presses: presses,
         translation_cache_size_bytes: session.board.translation_cache_size_bytes(),

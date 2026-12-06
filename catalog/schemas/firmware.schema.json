@@ -1638,10 +1638,14 @@
           "type": "integer"
         },
         "pending_mode": {
-          "description": "Firmware address containing the pending UI mode.",
+          "default": null,
+          "description": "Firmware address containing the pending UI mode. Absent on firmwares\nthat expose no such flag; the observer then treats it as settled (0).",
           "format": "uint64",
           "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "readiness": {
           "$ref": "#/$defs/ReadinessAddresses",
@@ -1676,7 +1680,6 @@
         "ui_mode",
         "system_mode",
         "menu_active",
-        "pending_mode",
         "menu_node",
         "rec_mode",
         "setup_mode",

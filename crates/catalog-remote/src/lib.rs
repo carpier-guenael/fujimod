@@ -1430,8 +1430,10 @@ pub struct FirmwareObservation {
     pub system_mode: u64,
     /// Firmware address containing the menu-active flag.
     pub menu_active: u64,
-    /// Firmware address containing the pending UI mode.
-    pub pending_mode: u64,
+    /// Firmware address containing the pending UI mode. Absent on firmwares
+    /// that expose no such flag; the observer then treats it as settled (0).
+    #[serde(default)]
+    pub pending_mode: Option<u64>,
     /// Firmware address containing the current menu node.
     pub menu_node: u64,
     /// REC mode value.
