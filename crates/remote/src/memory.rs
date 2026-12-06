@@ -133,7 +133,10 @@ impl<B: Backend> Memory<'_, B> {
     async fn readiness_inner(&mut self, control: Option<&Control>) -> Result<Readiness> {
         let f = &self.facts.firmware.state;
         let mut pending = vec![];
-        let mode_pending = self.word(f.pending_mode).await?;
+        let mode_pending = match f.pending_mode {
+            Some(address) => self.word(address).await?,
+            None => 0,
+        };
         if mode_pending != 0 {
             pending.push(format!("pending UI mode={mode_pending}"));
         }
@@ -152,38 +155,41 @@ impl<B: Backend> Memory<'_, B> {
                 parameter_independent |= matches;
             }
         }
-        let f = &f.readiness;
-        let one = self.uint(f.category_one, 8).await?;
-        let two = self.uint(f.category_two, 8).await?;
-        let input = if f.input_pending == 0 {
-            0
-        } else {
-            self.word(f.input_pending).await?
-        };
-        let timer = if f.operation_alert_timer == 0 {
-            0
-        } else {
-            self.word(f.operation_alert_timer).await?
-        };
-        let override_value = self.word(f.override_address).await?;
-        // REC parameter readiness observes category-one bit 9. Other
-        // category-one operations may remain active while inputs are accepted.
-        if !parameter_independent && one & (1 << 9) != 0 {
-            pending.push(format!("UI category one={one:#x}"));
-        }
-        if !parameter_independent
-            && (two & !u64::from(f.excluded_mask) != 0
-                || override_value != 1 && two & u64::from(f.excluded_mask) != 0)
-        {
-            pending.push(format!(
-                "UI category two={two:#x}, override={override_value}"
-            ));
-        }
-        if !parameter_independent && input != 0 {
-            pending.push(format!("input pending={input}"));
-        }
-        if timer != 0 {
-            pending.push(format!("operation alert timer={timer}"));
+        // Firmwares whose REC-readiness registers were not located omit the
+        // readiness block; REC is then treated as not pending here.
+        if let Some(rf) = f.readiness.as_ref() {
+            let one = self.uint(rf.category_one, 8).await?;
+            let two = self.uint(rf.category_two, 8).await?;
+            let input = if rf.input_pending == 0 {
+                0
+            } else {
+                self.word(rf.input_pending).await?
+            };
+            let timer = if rf.operation_alert_timer == 0 {
+                0
+            } else {
+                self.word(rf.operation_alert_timer).await?
+            };
+            let override_value = self.word(rf.override_address).await?;
+            // REC parameter readiness observes category-one bit 9. Other
+            // category-one operations may remain active while inputs are accepted.
+            if !parameter_independent && one & (1 << 9) != 0 {
+                pending.push(format!("UI category one={one:#x}"));
+            }
+            if !parameter_independent
+                && (two & !u64::from(rf.excluded_mask) != 0
+                    || override_value != 1 && two & u64::from(rf.excluded_mask) != 0)
+            {
+                pending.push(format!(
+                    "UI category two={two:#x}, override={override_value}"
+                ));
+            }
+            if !parameter_independent && input != 0 {
+                pending.push(format!("input pending={input}"));
+            }
+            if timer != 0 {
+                pending.push(format!("operation alert timer={timer}"));
+            }
         }
         // Every observation resolves task identity again. All descriptor and
         // receive-state reads remain in the predicate's continuation read set.
