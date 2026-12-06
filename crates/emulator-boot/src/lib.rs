@@ -2243,13 +2243,25 @@ fn to_rec_inner(
                 .as_ref()
                 .ok_or("selected firmware has no first-start menu facts")?;
 
-            if u64::from(report.menu_node) == menu.menu_node {
-                let children = u64::from(word(session, menu.menu_node + menu.children_offset)?);
-                for (row, language) in menu.languages.iter().enumerate() {
-                    if word(session, children + row as u64 * menu.row_bytes)? != language.key {
-                        return Err(
-                            "START MENU language rows differ from their firmware facts".into()
-                        );
+            // X70 recognises the language screen by its static menu node address.
+            // The X-T1 heap-allocates that node afresh each boot, so it is instead
+            // recognised as "the setup screen that is not the calendar".
+            let on_language_screen = if menu.dynamic_menu_node {
+                word(session, u64::from(report.menu_node))? != menu.date_kind
+            } else {
+                u64::from(report.menu_node) == menu.menu_node
+            };
+            if on_language_screen {
+                // A dynamic menu node carries no flat child table to verify.
+                if !menu.dynamic_menu_node {
+                    let children =
+                        u64::from(word(session, menu.menu_node + menu.children_offset)?);
+                    for (row, language) in menu.languages.iter().enumerate() {
+                        if word(session, children + row as u64 * menu.row_bytes)? != language.key {
+                            return Err(
+                                "START MENU language rows differ from their firmware facts".into(),
+                            );
+                        }
                     }
                 }
                 let preferred: Vec<String> = session.definition["inputs"]["preferred_languages"]
@@ -2268,15 +2280,32 @@ fn to_rec_inner(
                         .as_ref()
                         .and_then(|p| p.language.as_deref()),
                 )?;
-                let current = word(session, menu.cursor)? as usize;
-                if current >= menu.languages.len() {
-                    return Err("START MENU cursor is outside its language rows".into());
-                }
+                // Resolve the highlighted row index. The X70 cursor holds that
+                // index directly; the X-T1 cursor holds the stored BKUP value,
+                // so it is matched back to its row.
+                let position = |session: &Session| -> Result<usize, String> {
+                    let raw = word(session, menu.cursor)?;
+                    if menu.cursor_is_value {
+                        menu.languages
+                            .iter()
+                            .position(|language| language.key == raw)
+                            .ok_or_else(|| {
+                                format!("START MENU cursor value {raw} is not an offered language")
+                            })
+                    } else {
+                        let index = raw as usize;
+                        if index >= menu.languages.len() {
+                            return Err("START MENU cursor is outside its language rows".into());
+                        }
+                        Ok(index)
+                    }
+                };
+                let current = position(session)?;
                 if current != selected {
                     presses += 1;
                     let key = if current > selected { "UP" } else { "DOWN" };
                     press_setup_key(session, &spec, start, key, driver).and_then(|()| {
-                        let after = word(session, menu.cursor)? as usize;
+                        let after = position(session)?;
                         let expected = if current > selected { current - 1 } else { current + 1 };
                         if after != expected { return Err(format!("START MENU cursor did not move from {current} to {expected}: {after}")); }
                         Ok(())
