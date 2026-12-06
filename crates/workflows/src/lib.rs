@@ -12,6 +12,8 @@ mod callback;
 pub mod debug_mode;
 pub mod flash;
 pub mod install;
+pub mod mod_apply;
+pub mod mods_bin;
 pub mod restart;
 #[cfg(feature = "service-capture")]
 pub mod service_capture;
