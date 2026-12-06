@@ -2255,10 +2255,17 @@ fn to_rec_inner(
             // X70 recognises the language screen by its static menu node address.
             // The X-T1 heap-allocates that node afresh each boot, so it is instead
             // recognised as "the setup screen that is not the calendar".
-            let on_language_screen = if menu.dynamic_menu_node {
-                word(session, u64::from(report.menu_node))? != menu.date_kind
+            // The live menu node's first word identifies its kind. The X-T1
+            // heap-allocates the node per boot, so it is read once here and
+            // reused below instead of being fetched again per branch.
+            let node_kind = if menu.dynamic_menu_node {
+                Some(word(session, u64::from(report.menu_node))?)
             } else {
-                u64::from(report.menu_node) == menu.menu_node
+                None
+            };
+            let on_language_screen = match node_kind {
+                Some(kind) => kind != menu.date_kind,
+                None => u64::from(report.menu_node) == menu.menu_node,
             };
             if on_language_screen {
                 // A dynamic menu node carries no flat child table to verify.
@@ -2297,7 +2304,7 @@ fn to_rec_inner(
                     if menu.cursor_is_value {
                         menu.languages
                             .iter()
-                            .position(|language| language.key == raw)
+                            .position(|language| language.value == raw)
                             .ok_or_else(|| {
                                 format!("START MENU cursor value {raw} is not an offered language")
                             })
@@ -2325,7 +2332,11 @@ fn to_rec_inner(
                     press_setup_key(session, &spec, start, &start.key, driver)
                 }
             } else {
-                if word(session, u64::from(report.menu_node))? == menu.date_kind {
+                let is_calendar = match node_kind {
+                    Some(kind) => kind == menu.date_kind,
+                    None => word(session, u64::from(report.menu_node))? == menu.date_kind,
+                };
+                if is_calendar {
                     setup_calendar(session, &spec, menu, driver, &mut presses)?;
                 }
                 presses += 1;
