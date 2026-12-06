@@ -81,11 +81,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let bulk = selected.bulk.ok_or("missing bulk facts")?;
     let execution = selected.execution.ok_or("missing execution facts")?;
 
-    // --- Device selection (mirrors flash_backup) ---
+    // --- Device selection (mirrors flash_backup). FUJIMOD_USB_DEVICE is an
+    // optional disambiguator; with a single diagnostic camera it is not needed. ---
     let device_key = std::env::var("FUJIMOD_USB_DEVICE").ok();
-    if device_key.is_none() && std::env::var("FUJIMOD_USB_PROXY_URL").is_err() {
-        return Err("Select FUJIMOD_USB_DEVICE or FUJIMOD_USB_PROXY_URL".into());
-    }
     let devices: Vec<_> = connection::discover(DeviceFilter::Diagnostic)
         .await?
         .into_iter()
