@@ -981,6 +981,16 @@ pub enum RegionSize {
     Bytes { bytes: u64 },
     /// The selected body's declared DRAM capacity.
     BodyDram,
+    /// An identity-mapped DRAM window that tracks the selected body's DRAM
+    /// capacity instead of a hardcoded extent. The window runs from the
+    /// mapping's own physical base up to `reserved_top` bytes below the top
+    /// of the body's DRAM; its length is therefore
+    /// `body_dram - reserved_top - base`. This lets one identity window serve
+    /// bodies of any DRAM capacity: the extent grows with the body's DRAM, so
+    /// a larger body's firmware no longer faults on identity DRAM writes above
+    /// a smaller sibling's window, while smaller bodies resolve to exactly the
+    /// same bounds they had as a fixed extent.
+    BodyDramIdentity { reserved_top: u64 },
 }
 
 /// Memory technologies exposed by the SoC.

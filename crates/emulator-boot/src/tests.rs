@@ -1224,6 +1224,46 @@ fn exr2_image_transfer_maps_cpu_pages_and_keeps_device_register_bounds() {
     assert_eq!(window["size"], 0x20);
 }
 
+#[test]
+fn exr2_xt1_sata_host_window_is_mapped_into_both_cores() {
+    // The X-T1 construction wires a SATA/ATA host at the isolated peripheral
+    // window 0x9FEC0000, which the stock firmware touches very early in
+    // `sata_initialize_controller`. The window sits between the top of DRAM
+    // and the main 0xFFF00000 MMIO band, so it needs its own SoC address-window
+    // aperture or core0's first configuration write faults unmapped before any
+    // record UI. Assert both cores map a page-aligned aperture that covers the
+    // whole declared window.
+    const BASE: u64 = 0x9fec_0000;
+    const SIZE: u64 = 0x1_0000;
+    let prepared = crate::prepare("xt1-552", &[]).unwrap();
+    for core in 0..2 {
+        let aperture = prepared
+            .execution
+            .peripherals
+            .iter()
+            .find(|p| p.core == core && p.address <= BASE && p.address + p.size as u64 >= BASE + SIZE)
+            .unwrap_or_else(|| panic!("core {core} must map the SATA host window"));
+        assert_eq!(aperture.address % 0x1000, 0);
+        assert_eq!(aperture.physical % 0x1000, 0);
+        assert_eq!(aperture.size % 0x1000, 0);
+        // The aperture is identity-mapped bus dispatch, like every other window.
+        assert_eq!(aperture.physical, aperture.address);
+    }
+    // The device window the aperture serves is the SATA host node's window.
+    let window = prepared.devices_value["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["model"]["kind"] == "sata-host")
+        .expect("the X-T1 construction wires a SATA host node")["windows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|window| window["base"] == BASE)
+        .expect("the SATA host declares its 0x9FEC0000 window");
+    assert_eq!(window["size"], SIZE);
+}
+
 #[cfg(all(feature = "xp5-startup", not(target_arch = "wasm32")))]
 #[test]
 fn common_open_checks_generation_before_loading_startup_files() {

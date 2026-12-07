@@ -26273,6 +26273,26 @@
             "kind"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An identity-mapped DRAM window that tracks the selected body's DRAM\ncapacity instead of a hardcoded extent. The window runs from the\nmapping's own physical base up to `reserved_top` bytes below the top\nof the body's DRAM; its length is therefore\n`body_dram - reserved_top - base`. This lets one identity window serve\nbodies of any DRAM capacity: the extent grows with the body's DRAM, so\na larger body's firmware no longer faults on identity DRAM writes above\na smaller sibling's window, while smaller bodies resolve to exactly the\nsame bounds they had as a fixed extent.",
+          "properties": {
+            "kind": {
+              "const": "body_dram_identity",
+              "type": "string"
+            },
+            "reserved_top": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "reserved_top"
+          ],
+          "type": "object"
         }
       ]
     },

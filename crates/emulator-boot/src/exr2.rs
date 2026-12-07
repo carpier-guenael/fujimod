@@ -114,6 +114,11 @@ pub(super) fn assemble(
         if node["model"]["kind"] == "contact-cam" {
             node["model"]["options"] = contact_cam(selection, board)?;
         }
+        // A SATA host has no body inputs to configure it; its options default
+        // to no attached medium, which is the only medium the model has.
+        if node["model"]["kind"] == "sata-host" && node["model"].get("options").is_none() {
+            node["model"]["options"] = json!({});
+        }
     }
     // A run that declares a virtual card replaces any clock-only node with the
     // card host. The host owns the SDHCI clock and reset windows.
