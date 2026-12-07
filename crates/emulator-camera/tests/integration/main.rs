@@ -2,6 +2,7 @@
 
 mod catalog_plans;
 mod exr2_input_scene;
+mod exr2_shutter_detect;
 mod exr2_stock_rec;
 mod exr2_xt1_mods;
 mod support;
