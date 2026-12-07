@@ -2452,6 +2452,7 @@ dependencies = [
  "fujimod-emulator-models",
  "fujimod-emulator-session",
  "fujimod-firmware",
+ "fujimod-multishot",
  "fujimod-remote",
  "fujimod-workspace-hack",
  "futures-lite",
