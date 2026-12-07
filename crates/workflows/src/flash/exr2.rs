@@ -168,13 +168,13 @@ impl Payload {
     }
 }
 
-struct Query {
-    callback: u64,
-    stock: u32,
-    outputs: u64,
+pub(crate) struct Query {
+    pub(crate) callback: u64,
+    pub(crate) stock: u32,
+    pub(crate) outputs: u64,
 }
 impl Query {
-    async fn invoke(
+    pub(crate) async fn invoke(
         &self,
         reader: &mut Qualified<'_>,
         entry: u32,
@@ -264,7 +264,10 @@ async fn configuration_flags(session: &mut Session, limits: Limits) -> bulk::Res
     Ok(flags)
 }
 
-async fn require_debug_access(session: &mut Session, limits: Limits) -> bulk::Result<[u8; 2]> {
+pub(crate) async fn require_debug_access(
+    session: &mut Session,
+    limits: Limits,
+) -> bulk::Result<[u8; 2]> {
     let flags = configuration_flags(session, limits).await?;
     // The page reader needs debug transport, not service-mode teardown policy.
     // Service-session callers prepare their reset guard before this workflow.
@@ -275,7 +278,7 @@ async fn require_debug_access(session: &mut Session, limits: Limits) -> bulk::Re
     Ok(flags)
 }
 
-async fn verify_configuration_flags(
+pub(crate) async fn verify_configuration_flags(
     session: &mut Session,
     limits: Limits,
     before: [u8; 2],

@@ -4141,6 +4141,7 @@ version = "0.1.0"
 dependencies = [
  "fujimod-catalog",
  "fujimod-catalog-bulk",
+ "fujimod-catalog-execution",
  "fujimod-catalog-firmware-identity",
  "fujimod-catalog-restart",
  "fujimod-catalog-workflows",
