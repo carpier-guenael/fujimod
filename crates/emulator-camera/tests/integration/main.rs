@@ -1,6 +1,7 @@
 //! Every integration test of this crate, linked into one test binary.
 
 mod catalog_plans;
+mod exr2_input_scene;
 mod exr2_stock_rec;
 mod exr2_xt1_mods;
 mod support;
