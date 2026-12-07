@@ -11,3 +11,5 @@ mod x70_image;
 mod x70_options;
 mod xm1_rec;
 mod xt1_boot;
+mod xt1_capture_chain;
+mod xt1_mire_capture;

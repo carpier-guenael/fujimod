@@ -2446,10 +2446,14 @@ dependencies = [
  "fujimod-emulator-cpu",
  "fujimod-emulator-devices",
  "fujimod-emulator-exr2-board",
+ "fujimod-emulator-exr2-codecs",
+ "fujimod-emulator-exr2-isp-output",
+ "fujimod-emulator-imaging",
  "fujimod-emulator-models",
  "fujimod-emulator-session",
  "fujimod-emulator-storage",
  "fujimod-firmware",
+ "fujimod-multishot",
  "fujimod-remote",
  "fujimod-workspace-hack",
  "futures-lite",
@@ -2458,6 +2462,8 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "zstd",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

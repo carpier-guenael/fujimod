@@ -43,3 +43,9 @@ futures-lite.workspace = true
 fujimod-firmware.workspace = true
 fujimod-emulator-storage.workspace = true
 sha2.workspace = true
+fujimod-emulator-exr2-isp-output.workspace = true
+fujimod-emulator-exr2-codecs.workspace = true
+fujimod-emulator-imaging.workspace = true
+fujimod-multishot.workspace = true
+zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
+zune-core = { version = "0.5", default-features = false, features = ["std"] }
