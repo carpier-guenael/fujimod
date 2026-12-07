@@ -34,10 +34,16 @@ fn core_index(soc: &Soc) -> Result<BTreeMap<&str, usize>, String> {
     Ok(indexes)
 }
 
-fn extent(size: RegionSize, dram_bytes: u64, label: &str) -> Result<usize, String> {
+fn extent(size: RegionSize, dram_bytes: u64, base: u64, label: &str) -> Result<usize, String> {
     let bytes = match size {
         RegionSize::Bytes { bytes } => bytes,
         RegionSize::BodyDram => dram_bytes,
+        RegionSize::BodyDramIdentity { reserved_top } => dram_bytes
+            .checked_sub(reserved_top)
+            .and_then(|top| top.checked_sub(base))
+            .ok_or_else(|| {
+                format!("{label} identity window underflows the body's DRAM capacity")
+            })?,
     };
     usize::try_from(bytes).map_err(|_| format!("{label} extent exceeds host address space"))
 }
@@ -186,6 +192,7 @@ fn memory_region(region: &MemoryRegion, dram_bytes: u64) -> Result<factory::Ram,
         size: extent(
             region.size,
             dram_bytes,
+            region.base,
             &format!("memory region {}", region.id),
         )?,
     })
@@ -208,6 +215,7 @@ fn address_mapping(
         size: extent(
             mapping.size,
             dram_bytes,
+            mapping.physical,
             &format!("address mapping {}", mapping.id),
         )?,
         permissions: u32::from(mapping.permissions),
@@ -417,6 +425,7 @@ pub fn assemble_with_starts(
                     size: extent(
                         mapping.size,
                         dram_address_space_limit_bytes,
+                        mapping.physical,
                         &format!("DMA mapping {}", mapping.id),
                     )?,
                     permissions: u32::from(mapping.permissions),
@@ -1080,5 +1089,77 @@ mod tests {
         .err()
         .unwrap();
         assert!(error.contains("core9"), "{error}");
+    }
+
+    /// The shared EXR II identity DRAM windows track the selected body's DRAM
+    /// capacity. A 512 MiB sibling must resolve to exactly the fixed extent the
+    /// windows carried before (bit-for-bit), while the X-T1's larger DRAM must
+    /// extend the window past the firmware's first identity write without
+    /// colliding the next mapping.
+    #[test]
+    fn identity_dram_windows_track_body_dram_without_regressing_512_siblings() {
+        /// The identity DRAM windows shared by every EXR II body (core0, core1,
+        /// DMA). All three start at physical 0x4000 and reserve 0x8000 bytes at
+        /// the top of DRAM.
+        const IDENTITY: [&str; 3] = ["cpu0-map-02", "cpu1-map-10", "dma-map-01"];
+        /// The fixed extent these windows carried before tracking body DRAM.
+        const LEGACY_512_EXTENT: usize = 0x1FFF_4000;
+        /// Every 512 MiB EXR II sibling declares this DRAM capacity.
+        const DRAM_512: u64 = 0x2000_0000;
+        /// The X-T1 firmware's first identity-DRAM write above the old top.
+        const XT1_IDENTITY_FAULT: u64 = 0x3F1F_5334;
+        /// Base of the secondary-core SRAM identity mapping (cpu0-map-05): the
+        /// identity DRAM window must never reach this address.
+        const NEXT_MAPPING_BASE: u64 = 0x3FFF_0000;
+
+        let selection = fujimod_catalog::ReferenceCatalog::bundled()
+            .unwrap()
+            .resolve("xt1", "xt1-552")
+            .unwrap();
+        let dram_xt1 = selection.body.dram_bytes.unwrap();
+
+        let windows: Vec<(&str, RegionSize, u64)> = IDENTITY
+            .iter()
+            .map(|&id| {
+                if let Some(m) = selection.soc.mappings.iter().find(|m| m.id == id) {
+                    (id, m.size, m.physical)
+                } else {
+                    let m = selection
+                        .soc
+                        .dma_mappings
+                        .iter()
+                        .find(|m| m.id == id)
+                        .unwrap_or_else(|| panic!("identity window {id} absent from the SoC"));
+                    (id, m.size, m.physical)
+                }
+            })
+            .collect();
+
+        for (id, size, base) in windows {
+            assert_eq!(
+                size,
+                RegionSize::BodyDramIdentity {
+                    reserved_top: 0x8000
+                },
+                "{id} is not an identity DRAM window",
+            );
+            // 512 MiB siblings resolve bit-for-bit to the former fixed extent.
+            assert_eq!(
+                extent(size, DRAM_512, base, id).unwrap(),
+                LEGACY_512_EXTENT,
+                "{id} regressed the 512 MiB geometry",
+            );
+            // The X-T1's DRAM extends the window past the faulting write while
+            // stopping at or below the next mapping (no overlap).
+            let xt1 = extent(size, dram_xt1, base, id).unwrap() as u64;
+            assert!(
+                base + xt1 > XT1_IDENTITY_FAULT,
+                "{id} does not cover the X-T1 identity write at {XT1_IDENTITY_FAULT:#x}",
+            );
+            assert!(
+                base + xt1 <= NEXT_MAPPING_BASE,
+                "{id} overlaps the next mapping at {NEXT_MAPPING_BASE:#x}",
+            );
+        }
     }
 }
