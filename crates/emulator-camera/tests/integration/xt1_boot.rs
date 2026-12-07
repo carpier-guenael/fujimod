@@ -1,24 +1,24 @@
-//! Boot the installed X-T1 (xt1-552) stock firmware far enough to clear the
-//! early SATA/ATA controller initialization.
+//! Boot the installed X-T1 (xt1-552) stock firmware to the record UI.
 //!
 //! The X-T1 construction wires a SATA host at the isolated peripheral window
 //! 0x9FEC0000. The stock firmware writes its configuration registers very early
 //! in `sata_initialize_controller`; without the SoC address-window aperture
 //! that routes 0x9FEC0000 into core0, that first write faulted with
 //! `UC_ERR_WRITE_UNMAPPED` at 0x9FEC0010 around 16.7M instructions in, long
-//! before any record UI. This test proves that fault is gone end to end on the
-//! real firmware.
+//! before any record UI.
 //!
-//! The run does not yet reach REC: a separate, unrelated blocker stops it
-//! afterwards. The X-T1 carries 1 GiB of DRAM, but the shared EXR II identity
-//! DRAM mapping (`cpu0-map-02` / `cpu1-map-10`) is sized for the 512 MiB
-//! siblings, so the firmware's first write into identity DRAM above
-//! ~0x1FFF8000 (observed at 0x3F1F5334) lands in the gap between the identity
-//! window and the high DRAM alias at 0x40000000. That is a RAM-mapping sizing
-//! issue, not a missing device window, and is tracked separately.
+//! After that window was mapped the run faulted again further on: the X-T1
+//! carries ~1 GiB of DRAM, but the shared EXR II identity DRAM window
+//! (`cpu0-map-02` / `cpu1-map-10` / `dma-map-01`) was a fixed 512 MiB-sibling
+//! extent, so the firmware's first write into identity DRAM above ~0x1FFF8000
+//! (observed at 0x3F1F5334) landed in the gap below the high DRAM alias at
+//! 0x40000000. The windows now size to the body's declared DRAM
+//! (`RegionSize::BodyDramIdentity`), so they cover the X-T1's DRAM while
+//! resolving bit-for-bit to the old extent on the 512 MiB siblings. With both
+//! fixed the stock firmware reaches REC end to end.
 //!
 //! Set `FUJIMOD_FIRMWARE_LIBRARY` to a library holding xt1-552. Without it the
-//! test returns without opening a camera.
+//! tests return without opening a camera.
 use fujimod_emulator_camera::{ExecutionPolicy, FirmwareChoice, Library, Request, open_unbooted};
 
 const BODY: &str = "xt1";
@@ -28,6 +28,11 @@ const FIRMWARE: &str = "xt1-552";
 const PAST_SATA_INSTRUCTIONS: u64 = 20_000_000;
 /// Instruction budget: generous enough to reach well past the SATA init.
 const INSTRUCTIONS: u64 = 200_000_000;
+/// The catalog declares REC as this UI mode.
+const REC_MODE: u32 = 3;
+/// Enough stock instructions to reach the record UI and settle there. The run
+/// presents its first REC frame around 202M instructions.
+const REC_INSTRUCTIONS: u64 = 400_000_000;
 
 fn library() -> Option<Library> {
     let library = Library::from_env().unwrap_or_else(|error| panic!("firmware library: {error}"));
@@ -77,5 +82,53 @@ fn xt1_stock_clears_the_sata_controller_init() {
     eprintln!(
         "{FIRMWARE}: {} at tick {} after {} instructions; failure {:?}",
         report.status, report.virtual_ticks, report.instructions, report.failure
+    );
+}
+
+/// The stock X-T1 firmware boots all the way to the record UI: with both the
+/// SATA host window and the body-sized identity DRAM window in place, the
+/// ~1 GiB body no longer faults on identity DRAM writes and presents a REC
+/// frame.
+#[test]
+fn xt1_stock_reaches_rec() {
+    let Some(library) = library() else {
+        eprintln!("skipped: set FUJIMOD_FIRMWARE_LIBRARY to a library holding {FIRMWARE}");
+        return;
+    };
+    let mut opened = open_unbooted(&library, request())
+        .unwrap_or_else(|error| panic!("{FIRMWARE}: {}", error.detail));
+    opened
+        .release_holds()
+        .unwrap_or_else(|error| panic!("{FIRMWARE}: {error}"));
+    let report = fujimod_emulator_boot::to_rec(opened.session_mut(), REC_INSTRUCTIONS)
+        .unwrap_or_else(|error| panic!("{FIRMWARE}: {error}"));
+
+    assert_eq!(
+        report.status, "rec",
+        "{FIRMWARE}: stopped short of REC: {}",
+        report.failure.as_deref().unwrap_or("no failure recorded")
+    );
+    assert_eq!(
+        report.ui_mode, REC_MODE,
+        "{FIRMWARE}: reported another UI mode: {}",
+        report.failure.as_deref().unwrap_or("no failure recorded")
+    );
+    assert!(
+        matches!(report.system_mode, 1 | 3),
+        "{FIRMWARE}: reported system mode {}",
+        report.system_mode
+    );
+    assert_eq!(report.menu_active, 0, "{FIRMWARE}: stopped with a menu open");
+    assert!(
+        report.scanout_instance.is_some(),
+        "{FIRMWARE}: REC without a presented scanout"
+    );
+    eprintln!(
+        "{FIRMWARE}: {} (ui_mode {}) at tick {} after {} instructions; scanout {:?}",
+        report.status,
+        report.ui_mode,
+        report.virtual_ticks,
+        report.instructions,
+        report.scanout_instance
     );
 }
