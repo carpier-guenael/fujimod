@@ -7,3 +7,4 @@ mod support;
 mod x70_image;
 mod x70_options;
 mod xm1_rec;
+mod xt1_boot;
