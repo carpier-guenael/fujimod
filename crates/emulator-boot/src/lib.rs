@@ -184,12 +184,15 @@ struct Observation {
     ui_mode: u64,
     system_mode: u64,
     menu_active: u64,
-    pending_mode: u64,
+    /// Absent when the firmware exposes no pending-mode flag; treated as 0.
+    pending_mode: Option<u64>,
     menu_node: u64,
     rec_mode: u32,
     setup_mode: u32,
     scanout: String,
-    readiness: Readiness,
+    /// Absent when the firmware's REC-readiness routine is not located; REC is
+    /// then treated as not pending.
+    readiness: Option<Readiness>,
 }
 #[derive(Clone)]
 struct Readiness {
@@ -475,7 +478,6 @@ fn prepared(resolved: ResolvedConfiguration) -> Result<Prepared, String> {
             })
             .transpose()?,
     };
-    let readiness = &observation.readiness;
     let observation = Observation {
         ui_mode: observation.ui_mode,
         system_mode: observation.system_mode,
@@ -485,14 +487,14 @@ fn prepared(resolved: ResolvedConfiguration) -> Result<Prepared, String> {
         rec_mode: observation.rec_mode,
         setup_mode: observation.setup_mode,
         scanout: "scanout".into(),
-        readiness: Readiness {
+        readiness: observation.readiness.map(|readiness| Readiness {
             category_one: readiness.category_one,
             category_two: readiness.category_two,
             input_pending: Some(readiness.input_pending),
             override_address: readiness.override_address,
             excluded_mask: u64::from(readiness.excluded_mask),
             operation_alert_timer: Some(readiness.operation_alert_timer),
-        },
+        }),
     };
     let first_start = first_start(&resolved, inputs)?;
     let flash_offset = usize::try_from(installation.flash_offset)
@@ -556,7 +558,6 @@ impl Prepared {
     }
     /// Produce the stable JSON projection used by the native Python adapter.
     pub fn to_json(&self) -> Value {
-        let readiness = &self.observation.readiness;
         json!({
             "schema": 1,
             "configuration_id": self.resolved.configuration.id,
@@ -599,14 +600,14 @@ impl Prepared {
                     "rec_mode":self.observation.rec_mode,
                     "setup_mode":self.observation.setup_mode,
                     "scanout":self.observation.scanout,
-                    "readiness": json!({
+                    "readiness": self.observation.readiness.as_ref().map(|readiness| json!({
                         "category_one":readiness.category_one,
                         "category_two":readiness.category_two,
                         "input_pending":readiness.input_pending,
                         "override_address":readiness.override_address,
                         "excluded_mask":readiness.excluded_mask,
                         "operation_alert_timer":readiness.operation_alert_timer,
-                    }),
+                    })),
                 },
                 "first_start": self.first_start.as_ref().map(|start| json!({
                     "key_id":start.key,
@@ -1861,22 +1862,26 @@ fn observe(session: &Session, spec: &Prepared, presses: usize) -> Result<RecRepo
         session.board.read_physical(address, &mut bytes)?;
         Ok(u64::from_le_bytes(bytes))
     };
-    let r = &o.readiness;
-    let one = wide(r.category_one)?;
-    let two = wide(r.category_two)?;
-    let pending = one & (1 << 9) != 0
-        || r.input_pending
-            .map(|a| word(session, a))
-            .transpose()?
-            .unwrap_or(0)
-            != 0
-        || two & !r.excluded_mask != 0
-        || word(session, r.override_address)? != 1 && two & r.excluded_mask != 0
-        || r.operation_alert_timer
-            .map(|a| word(session, a))
-            .transpose()?
-            .unwrap_or(0)
-            != 0;
+    let pending = match o.readiness.as_ref() {
+        None => false,
+        Some(r) => {
+            let one = wide(r.category_one)?;
+            let two = wide(r.category_two)?;
+            one & (1 << 9) != 0
+                || r.input_pending
+                    .map(|a| word(session, a))
+                    .transpose()?
+                    .unwrap_or(0)
+                    != 0
+                || two & !r.excluded_mask != 0
+                || word(session, r.override_address)? != 1 && two & r.excluded_mask != 0
+                || r.operation_alert_timer
+                    .map(|a| word(session, a))
+                    .transpose()?
+                    .unwrap_or(0)
+                    != 0
+        }
+    };
     let scanout_instance = presented_instances(&session.scanout_state(&o.scanout)?)
         .into_iter()
         .next();
@@ -1891,7 +1896,11 @@ fn observe(session: &Session, spec: &Prepared, presses: usize) -> Result<RecRepo
         system_mode: word(session, o.system_mode)?,
         menu_active: word(session, o.menu_active)?,
         menu_node: word(session, o.menu_node)?,
-        pending_mode: word(session, o.pending_mode)?,
+        pending_mode: o
+            .pending_mode
+            .map(|address| word(session, address))
+            .transpose()?
+            .unwrap_or(0),
         pending,
         setup_presses: presses,
         translation_cache_size_bytes: session.board.translation_cache_size_bytes(),
@@ -2243,13 +2252,32 @@ fn to_rec_inner(
                 .as_ref()
                 .ok_or("selected firmware has no first-start menu facts")?;
 
-            if u64::from(report.menu_node) == menu.menu_node {
-                let children = u64::from(word(session, menu.menu_node + menu.children_offset)?);
-                for (row, language) in menu.languages.iter().enumerate() {
-                    if word(session, children + row as u64 * menu.row_bytes)? != language.key {
-                        return Err(
-                            "START MENU language rows differ from their firmware facts".into()
-                        );
+            // X70 recognises the language screen by its static menu node address.
+            // The X-T1 heap-allocates that node afresh each boot, so it is instead
+            // recognised as "the setup screen that is not the calendar".
+            // The live menu node's first word identifies its kind. The X-T1
+            // heap-allocates the node per boot, so it is read once here and
+            // reused below instead of being fetched again per branch.
+            let node_kind = if menu.dynamic_menu_node {
+                Some(word(session, u64::from(report.menu_node))?)
+            } else {
+                None
+            };
+            let on_language_screen = match node_kind {
+                Some(kind) => kind != menu.date_kind,
+                None => u64::from(report.menu_node) == menu.menu_node,
+            };
+            if on_language_screen {
+                // A dynamic menu node carries no flat child table to verify.
+                if !menu.dynamic_menu_node {
+                    let children =
+                        u64::from(word(session, menu.menu_node + menu.children_offset)?);
+                    for (row, language) in menu.languages.iter().enumerate() {
+                        if word(session, children + row as u64 * menu.row_bytes)? != language.key {
+                            return Err(
+                                "START MENU language rows differ from their firmware facts".into(),
+                            );
+                        }
                     }
                 }
                 let preferred: Vec<String> = session.definition["inputs"]["preferred_languages"]
@@ -2268,15 +2296,32 @@ fn to_rec_inner(
                         .as_ref()
                         .and_then(|p| p.language.as_deref()),
                 )?;
-                let current = word(session, menu.cursor)? as usize;
-                if current >= menu.languages.len() {
-                    return Err("START MENU cursor is outside its language rows".into());
-                }
+                // Resolve the highlighted row index. The X70 cursor holds that
+                // index directly; the X-T1 cursor holds the stored BKUP value,
+                // so it is matched back to its row.
+                let position = |session: &Session| -> Result<usize, String> {
+                    let raw = word(session, menu.cursor)?;
+                    if menu.cursor_is_value {
+                        menu.languages
+                            .iter()
+                            .position(|language| language.value == raw)
+                            .ok_or_else(|| {
+                                format!("START MENU cursor value {raw} is not an offered language")
+                            })
+                    } else {
+                        let index = raw as usize;
+                        if index >= menu.languages.len() {
+                            return Err("START MENU cursor is outside its language rows".into());
+                        }
+                        Ok(index)
+                    }
+                };
+                let current = position(session)?;
                 if current != selected {
                     presses += 1;
                     let key = if current > selected { "UP" } else { "DOWN" };
                     press_setup_key(session, &spec, start, key, driver).and_then(|()| {
-                        let after = word(session, menu.cursor)? as usize;
+                        let after = position(session)?;
                         let expected = if current > selected { current - 1 } else { current + 1 };
                         if after != expected { return Err(format!("START MENU cursor did not move from {current} to {expected}: {after}")); }
                         Ok(())
@@ -2287,7 +2332,11 @@ fn to_rec_inner(
                     press_setup_key(session, &spec, start, &start.key, driver)
                 }
             } else {
-                if word(session, u64::from(report.menu_node))? == menu.date_kind {
+                let is_calendar = match node_kind {
+                    Some(kind) => kind == menu.date_kind,
+                    None => word(session, u64::from(report.menu_node))? == menu.date_kind,
+                };
+                if is_calendar {
                     setup_calendar(session, &spec, menu, driver, &mut presses)?;
                 }
                 presses += 1;
