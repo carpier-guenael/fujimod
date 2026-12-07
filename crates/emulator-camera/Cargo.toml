@@ -40,3 +40,5 @@ unsafe_op_in_unsafe_fn = "deny"
 
 [dev-dependencies]
 futures-lite.workspace = true
+fujimod-firmware.workspace = true
+sha2.workspace = true
