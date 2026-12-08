@@ -89,15 +89,5 @@
     "register": 4294656204,
     "source": 120,
     "target": 1073676288
-  },
-  "generated_facts": {
-    "observation": {
-      "ui_mode": 23079244,
-      "system_mode": 23117972,
-      "menu_active": 12684508,
-      "menu_node": 12823896,
-      "rec_mode": 3,
-      "setup_mode": 5
-    }
   }
 }
