@@ -13,3 +13,4 @@ mod xm1_rec;
 mod xt1_boot;
 mod xt1_capture_chain;
 mod xt1_mire_capture;
+mod xt1_observables;

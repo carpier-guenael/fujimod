@@ -53,6 +53,14 @@
   },
   "generated_facts": {
     "observation": {
+      "camera_scanner": {
+        "stable_base": 11490304,
+        "stride": 28,
+        "stable_offset": 21,
+        "shutter_dial_first_row": 34,
+        "shutter_dial_row_count": 17,
+        "power_row": 29
+      },
       "menu_active": 12684508,
       "menu_node": 12679552,
       "pending_mode": 12872344,

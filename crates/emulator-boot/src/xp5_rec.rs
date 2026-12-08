@@ -81,6 +81,9 @@ fn report(
         translation_cache_size_bytes: session.board.translation_cache_size_bytes(),
         scanout_instance: scanout,
         failure: None,
+        power_on: None,
+        shutter_dial_detent: None,
+        host_control_positions: crate::host_control_positions(session),
         discovery_callee_stubs: session.board.discovery_callee_stubs(),
     })
 }

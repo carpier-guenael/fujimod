@@ -194,6 +194,7 @@ struct Observation {
     /// Absent when the firmware's REC-readiness routine is not located; REC is
     /// then treated as not pending.
     readiness: Option<Readiness>,
+    camera_scanner: Option<fujimod_catalog_remote::CameraScanner>,
 }
 #[derive(Clone)]
 struct Readiness {
@@ -488,6 +489,7 @@ fn prepared(resolved: ResolvedConfiguration) -> Result<Prepared, String> {
         rec_mode: observation.rec_mode,
         setup_mode: observation.setup_mode,
         scanout: "scanout".into(),
+        camera_scanner: observation.camera_scanner,
         readiness: observation.readiness.map(|readiness| Readiness {
             category_one: readiness.category_one,
             category_two: readiness.category_two,
@@ -608,6 +610,14 @@ impl Prepared {
                         "override_address":readiness.override_address,
                         "excluded_mask":readiness.excluded_mask,
                         "operation_alert_timer":readiness.operation_alert_timer,
+                    })),
+                    "camera_scanner": self.observation.camera_scanner.map(|scanner| json!({
+                        "stable_base":scanner.stable_base,
+                        "stride":scanner.stride,
+                        "stable_offset":scanner.stable_offset,
+                        "shutter_dial_first_row":scanner.shutter_dial_first_row,
+                        "shutter_dial_row_count":scanner.shutter_dial_row_count,
+                        "power_row":scanner.power_row,
                     })),
                 },
                 "first_start": self.first_start.as_ref().map(|start| json!({
@@ -1848,6 +1858,23 @@ pub struct RecReport {
     /// First active scanout output presenting configured graphics, when present.
     pub scanout_instance: Option<usize>,
     pub failure: Option<String>,
+    /// Firmware-derived: `true` when the input scanner's power-switch slot reads
+    /// asserted (camera powered on). `None` when no scanner facts are located.
+    /// Read from the firmware's own debounced scanner slot table, not host state.
+    pub power_on: Option<bool>,
+    /// Firmware-derived: which shutter-speed dial detent the firmware's input
+    /// scanner currently reads as asserted, as a 0-based index into the located
+    /// detent block (row = `shutter_dial_first_row + index`; map to a label via
+    /// `control-ids.generated.json`). `None` when no scanner facts are located or
+    /// no detent is asserted. This is the firmware's debounced reading of the
+    /// physical shutter-speed dial, not a host-commanded control position.
+    pub shutter_dial_detent: Option<u32>,
+    /// Host-commanded control positions (control id -> selected position),
+    /// present only once the physical controls are wired. This is host-side
+    /// state — what the host *asked for* through the switch panel — NOT a
+    /// firmware-derived reading. `None` means the controls are not connected.
+    #[tsify(type = "Record<string, string> | null")]
+    pub host_control_positions: Option<BTreeMap<String, String>>,
     #[tsify(type = "unknown")]
     pub discovery_callee_stubs: Value,
 }
@@ -1855,6 +1882,42 @@ fn word(session: &Session, address: u64) -> Result<u32, String> {
     let mut bytes = [0; 4];
     session.board.read_physical(address, &mut bytes)?;
     Ok(u32::from_le_bytes(bytes))
+}
+/// Host-commanded control positions, present only once the physical controls
+/// are wired. Host-side state (what the host selected), not firmware-derived.
+pub(crate) fn host_control_positions(session: &Session) -> Option<BTreeMap<String, String>> {
+    session.control_state().ok().map(|state| state.positions)
+}
+/// Read one row's debounced *stable* byte from the firmware input-scanner slot
+/// table described by the located [`fujimod_catalog_remote::CameraScanner`] facts.
+fn scanner_stable(
+    session: &Session,
+    scanner: &fujimod_catalog_remote::CameraScanner,
+    row: u64,
+) -> Result<u8, String> {
+    let address = scanner.stable_base + row * scanner.stride + scanner.stable_offset;
+    let mut byte = [0u8; 1];
+    session.board.read_physical(address, &mut byte)?;
+    Ok(byte[0])
+}
+/// Firmware-derived power-switch and shutter-dial readings from the scanner slot
+/// table, when the scanner facts are located. Returns `(power_on, detent)`.
+fn scanner_camera_state(
+    session: &Session,
+    scanner: Option<&fujimod_catalog_remote::CameraScanner>,
+) -> Result<(Option<bool>, Option<u32>), String> {
+    let Some(scanner) = scanner else {
+        return Ok((None, None));
+    };
+    let power_on = Some(scanner_stable(session, scanner, scanner.power_row)? != 0);
+    let mut detent = None;
+    for offset in 0..scanner.shutter_dial_row_count {
+        if scanner_stable(session, scanner, scanner.shutter_dial_first_row + offset)? != 0 {
+            detent = Some(offset as u32);
+            break;
+        }
+    }
+    Ok((power_on, detent))
 }
 fn observe(session: &Session, spec: &Prepared, presses: usize) -> Result<RecReport, String> {
     let o = &spec.observation;
@@ -1886,6 +1949,8 @@ fn observe(session: &Session, spec: &Prepared, presses: usize) -> Result<RecRepo
     let scanout_instance = presented_instances(&session.scanout_state(&o.scanout)?)
         .into_iter()
         .next();
+    let (power_on, shutter_dial_detent) =
+        scanner_camera_state(session, o.camera_scanner.as_ref())?;
     if scanout_instance.is_some() {
         session.board.note_first_frame();
     }
@@ -1907,6 +1972,9 @@ fn observe(session: &Session, spec: &Prepared, presses: usize) -> Result<RecRepo
         translation_cache_size_bytes: session.board.translation_cache_size_bytes(),
         scanout_instance,
         failure: None,
+        power_on,
+        shutter_dial_detent,
+        host_control_positions: host_control_positions(session),
         discovery_callee_stubs: session.board.discovery_callee_stubs(),
     })
 }
