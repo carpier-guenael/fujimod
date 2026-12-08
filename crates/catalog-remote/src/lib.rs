@@ -1445,6 +1445,40 @@ pub struct FirmwareObservation {
     /// pending and relies on the other observed conditions.
     #[serde(default)]
     pub readiness: Option<ReadinessAddresses>,
+    /// Firmware input-scanner slot facts, when located. Optional so existing
+    /// firmware records without it still deserialize.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_scanner: Option<CameraScanner>,
+}
+
+/// Located facts for the firmware's periodic input scanner. The scanner fills a
+/// per-row slot table in RAM with a debounced *stable* byte for every input
+/// row; these facts name where that table lives and which rows carry
+/// high-value camera state. Values here are firmware-derived (the scanner
+/// writes them), located the same way as the other observation addresses.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
+#[cfg_attr(
+    all(target_arch = "wasm32", not(target_os = "emscripten")),
+    derive(tsify::Tsify),
+    tsify(hashmap_as_object, missing_as_null)
+)]
+pub struct CameraScanner {
+    /// Base address of the scanner slot table (row 0).
+    pub stable_base: u64,
+    /// Bytes between consecutive rows in the slot table.
+    pub stride: u64,
+    /// Offset of the debounced *stable* byte within a row.
+    pub stable_offset: u64,
+    /// First row index of the shutter-speed dial detent block.
+    pub shutter_dial_first_row: u64,
+    /// Number of consecutive rows in the shutter-speed dial detent block.
+    pub shutter_dial_row_count: u64,
+    /// Row index whose stable byte reflects the camera power switch (asserted
+    /// when the camera is powered on).
+    pub power_row: u64,
 }
 
 /// Addresses used to check REC readiness.
