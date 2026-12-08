@@ -2279,7 +2279,10 @@ fn channel2_raw_dma_lands_structured_sensor_pixels_in_dram() {
     wiring.frame_period = Some(Arc::new(Mutex::new(10)));
     wiring.sensor = Some(sensor);
     let mut options = input_options();
-    options.sensor_period_ticks = Some(100);
+    // Only has to be Some to satisfy the ClockSource::Sensor constructor; the
+    // frame timing comes from `frame_period` (10) via `selected_period`, so keep
+    // the two in step rather than leaving a misleading second period here.
+    options.sensor_period_ticks = Some(10);
     options.clock = Some(fujimod_emulator_imaging::exr2_isp::options::input::Clock {
         mode: fujimod_emulator_imaging::exr2_isp::options::input::ClockMode::InputEnable,
         source: fujimod_emulator_imaging::exr2_isp::options::input::ClockSource::Sensor {},
@@ -2333,14 +2336,11 @@ fn channel2_raw_dma_lands_structured_sensor_pixels_in_dram() {
         [0xffu8; WIDTH * 2],
         "destination DRAM is still the 0xFF blank after the RAW DMA"
     );
+    // The sensor samples are themselves structured (not a single flat value), so
+    // the exact byte-for-byte match below also proves structured content transits.
     let expected: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
     assert_eq!(
         written, &expected[..],
         "channel-2 RAW DMA did not land the sensor's samples in DRAM"
-    );
-    // A structured scene stays structured: the row is not a single flat value.
-    assert!(
-        written.chunks_exact(2).any(|w| w != &written[..2]),
-        "the captured row is uniform; structured sensor content did not transit"
     );
 }

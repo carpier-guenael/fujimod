@@ -119,11 +119,20 @@ fn xt1_live_view_arms_no_raw_capture_dma() {
             "{FIRMWARE}: image input {flag} is set in live view"
         );
     }
-    assert!(st["raw_exposure"].is_null(), "{FIRMWARE}: a RAW exposure is latched in live view");
-    assert!(
-        st["dma"]["deadline"].is_null() && st["raw3_dma"]["deadline"].is_null(),
-        "{FIRMWARE}: a RAW capture DMA is pending in live view"
-    );
+    // Presence-checked so a rename of these State fields fails loudly (missing
+    // field) instead of indexing to null and passing vacuously.
+    let raw_exposure = st.get("raw_exposure").expect("State.raw_exposure field (renamed?)");
+    assert!(raw_exposure.is_null(), "{FIRMWARE}: a RAW exposure is latched in live view");
+    for field in ["dma", "raw3_dma"] {
+        let dma = st.get(field).unwrap_or_else(|| panic!("State.{field} field (renamed?)"));
+        let deadline = dma
+            .get("deadline")
+            .unwrap_or_else(|| panic!("State.{field}.deadline field (renamed?)"));
+        assert!(
+            deadline.is_null(),
+            "{FIRMWARE}: a RAW capture DMA is pending in live view ({field})"
+        );
+    }
 
     eprintln!(
         "{FIRMWARE}: live-view REC -- sensor_due={:?}, RAW channels disarmed \
