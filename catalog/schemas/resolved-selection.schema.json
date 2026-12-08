@@ -5685,6 +5685,57 @@
       ],
       "type": "object"
     },
+    "CameraScanner": {
+      "additionalProperties": false,
+      "description": "Located facts for the firmware's periodic input scanner. The scanner fills a\nper-row slot table in RAM with a debounced *stable* byte for every input\nrow; these facts name where that table lives and which rows carry\nhigh-value camera state. Values here are firmware-derived (the scanner\nwrites them), located the same way as the other observation addresses.",
+      "properties": {
+        "power_row": {
+          "description": "Row index whose stable byte reflects the camera power switch (asserted\nwhen the camera is powered on).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "shutter_dial_first_row": {
+          "description": "First row index of the shutter-speed dial detent block.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "shutter_dial_row_count": {
+          "description": "Number of consecutive rows in the shutter-speed dial detent block.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stable_base": {
+          "description": "Base address of the scanner slot table (row 0).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stable_offset": {
+          "description": "Offset of the debounced *stable* byte within a row.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stride": {
+          "description": "Bytes between consecutive rows in the slot table.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "stable_base",
+        "stride",
+        "stable_offset",
+        "shutter_dial_first_row",
+        "shutter_dial_row_count",
+        "power_row"
+      ],
+      "type": "object"
+    },
     "CaptureScope": {
       "additionalProperties": false,
       "description": "Ranges captured together, such as a quick scope while a control is held\nand a full scope once per session.",
@@ -15097,6 +15148,17 @@
       "additionalProperties": false,
       "description": "Firmware addresses used by a supported run observer.",
       "properties": {
+        "camera_scanner": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CameraScanner"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Firmware input-scanner slot facts, when located. Optional so existing\nfirmware records without it still deserialize."
+        },
         "menu_active": {
           "description": "Firmware address containing the menu-active flag.",
           "format": "uint64",
