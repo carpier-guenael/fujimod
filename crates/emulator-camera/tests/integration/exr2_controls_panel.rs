@@ -28,18 +28,18 @@
 //! signal to promote them to real drive assertions).
 //!
 //! DRIVABLE TODAY (claimed + realizable): the selector pad + OK, the Q and
-//! DISP rear ADC keys, the AE-L / AF-L / Fn1 / PLAY / DELETE GPIO buttons.
-//! These are driven through the panel's own `set_key` resolution and asserted
-//! accepted; PLAY is driven to an OBSERVABLE firmware state change (a latched
-//! pending mode-change), proving the panel path reaches the firmware.
+//! DISP rear ADC keys, the AE-L / AF-L / Fn1 / PLAY / DELETE GPIO buttons,
+//! the FOCUS-assist button (ADC ch9), and the top command dials -- shutter
+//! speed (ADC ch3) and exposure compensation (ADC ch4). These are driven
+//! through the panel's own `set_key` resolution and asserted accepted; PLAY
+//! is driven to an OBSERVABLE firmware state change (a latched pending
+//! mode-change), proving the panel path reaches the firmware; the dials are
+//! latched to known positions and the firmware is verified alive afterwards.
 //!
 //! BLOCKED TODAY, asserted with its reason:
-//!   * `shutter_speed_dial`, `exposure_compensation_dial` -- newly wired in
-//!     `controls.json`, but their adc-3 / adc-4 inputs are `unclaimed` in the
-//!     facts, so the resolver cannot bind them yet (awaiting a facts regen).
-//!   * `view_mode_button` (re-pointed to the located `VIEW` key) and
-//!     `focus_assist_button` (wired to the located `FOCUS` key) -- same: the
-//!     keys are located but `unclaimed`.
+//!   * `view_mode_button` -- claimed, but its key `EVF_LCD` has no electrical
+//!     source in the scanner (debug-only input), so the panel cannot compile
+//!     it.
 //!   * `sensitivity_dial` (ISO) and `drive_dial` -- claimed, but a position
 //!     (`H1` / `CL`) has no non-empty band against the stock loaded
 //!     calibration, so the dial is unavailable at default config.
@@ -165,6 +165,9 @@ fn xt1_control_panel_surface_is_wired_and_drivable_from_rec() {
         "fn1_button",
         "playback_button",
         "delete_button",
+        "focus_assist_button",
+        "shutter_speed_dial",
+        "exposure_compensation_dial",
     ];
     for id in drivable {
         assert!(
@@ -174,25 +177,19 @@ fn xt1_control_panel_surface_is_wired_and_drivable_from_rec() {
         );
     }
 
-    // BLOCKED TODAY, asserted with the reason so the limitation is documented
-    // and a change in either direction is caught. (control, reason substring.)
-    let blocked_unclaimed = [
-        "shutter_speed_dial",
-        "exposure_compensation_dial",
-        "view_mode_button",
-        "focus_assist_button",
-    ];
-    for id in blocked_unclaimed {
-        let control = input(id);
+    // BLOCKED: view_mode_button is claimed but its key (EVF_LCD) has no
+    // electrical source -- it is a debug-only input with no scanner row.
+    {
+        let control = input("view_mode_button");
         assert!(
             !control.supported,
-            "control {id} is now supported -- its facts appear to have been \
-             claimed; promote it to the drivable set with real drive assertions"
+            "view_mode_button is now supported -- wire its electrical source \
+             and promote it to the drivable set"
         );
         let reason = control.unavailable.clone().unwrap_or_default();
         assert!(
-            reason.contains("No electronic action or position is established"),
-            "control {id} blocked for an unexpected reason: {reason}"
+            reason.contains("no electrical source"),
+            "view_mode_button blocked for an unexpected reason: {reason}"
         );
     }
     for (id, position) in [("sensitivity_dial", "H1"), ("drive_dial", "CL")] {
@@ -273,7 +270,8 @@ fn xt1_control_panel_surface_is_wired_and_drivable_from_rec() {
 
     // Drive the rest of the drivable momentary surface through the panel: the
     // selector pad + OK, the Q and DISP rear ADC keys, the AE-L / AF-L / Fn1
-    // GPIO buttons, and DELETE. Each must accept a press and a release.
+    // GPIO buttons, DELETE, and the FOCUS-assist button. Each must accept a
+    // press and a release.
     let momentary = [
         "UP",
         "DOWN",
@@ -286,6 +284,7 @@ fn xt1_control_panel_surface_is_wired_and_drivable_from_rec() {
         "AF-LOCK",   // AF-L, GPIO 8-3
         "FUNCTION2", // Fn1, GPIO 0-11
         "DELETE",    // DELETE, GPIO 3-6
+        "FOCUS",     // focus-assist, ADC ch9
     ];
     for key in momentary {
         drive(
@@ -303,6 +302,30 @@ fn xt1_control_panel_surface_is_wired_and_drivable_from_rec() {
             ticks_per_second,
             key,
             false,
+        );
+    }
+
+    // Drive the top command dials to known positions. A dial latch is a
+    // set_key(pressed=true); release is a no-op for position controls.
+    for (key, label) in [("S-A", "shutter Auto"), ("E-D=0", "EV 0")] {
+        drive(
+            &mut opened,
+            &selection,
+            &located,
+            ticks_per_second,
+            key,
+            true,
+        );
+        opened
+            .session_mut()
+            .board
+            .run_for_instructions(SETTLE_INSTRUCTIONS, quantum)
+            .unwrap_or_else(|e| panic!("{label} settle: {e}"));
+        let snap = snapshot(&mut opened);
+        assert!(
+            snap.failure.is_none(),
+            "guest faulted after latching {label}: {:?}",
+            snap.failure
         );
     }
 
