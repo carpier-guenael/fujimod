@@ -26,3 +26,10 @@ regex = "1"
 sha2 = "0.11"
 rusqlite.workspace = true
 fujimod-workspace-hack.workspace = true
+
+[dev-dependencies]
+# Round-trip the committed control-ids fixture through its closed Rust type and
+# validate it against the committed schema. Test-only: the library keeps no
+# dependency on the catalog control types.
+fujimod-catalog-controls.workspace = true
+jsonschema = { version = "0.60.2", default-features = false }

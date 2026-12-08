@@ -1342,7 +1342,7 @@
         "kind": "button",
         "press": {
           "kind": "debug_key",
-          "name": "VIEW"
+          "name": "EVF_LCD"
         }
       }
     }
