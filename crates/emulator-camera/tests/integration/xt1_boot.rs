@@ -46,6 +46,97 @@ fn request() -> Request {
     }
 }
 
+/// DIAGNOSTIC: in live-view REC the stock firmware runs the sensor clock but
+/// never arms a sensor RAW capture DMA, so the display's native DRAM scanout
+/// region keeps its 0xFF power-on fill regardless of what the sensor sees.
+///
+/// The X-T1 display scans DRAM out directly, and power-on DRAM is 0xFF (a blank
+/// white raster). A sensor frame only reaches that DRAM through the image
+/// input's RAW channel-2/3 DMA, which `input.rs::frame` arms only when an input
+/// window is programmed, the input-enable bit `r[1] & 1` is set, and a channel
+/// enable bit (`r[0x35c] & 1` for channel 2, `r[0x378] & 1` for channel 3) is
+/// set. This test reads the `peripheral_14_image_input` state at REC and shows
+/// that, in plain live view, none of those gates are set and no DMA is pending:
+/// the firmware commands no capture here (its shutter-release path is gated by
+/// an un-reverse-engineered release gate, see `exr2_e2e_capture`'s module docs,
+/// which also holds across S1/S2). The sensor clock does run (`sensor_due`
+/// advances), feeding the live/metering path, but that path does not write the
+/// capture DMA region.
+///
+/// The complementary firmware-free guard
+/// `channel2_raw_dma_lands_structured_sensor_pixels_in_dram` (in the
+/// `emulator-exr2-isp-input` crate) proves the other half: once those exact bits
+/// ARE set, a structured sensor readout is DMA'd into the destination DRAM,
+/// replacing the 0xFF fill. So the blank firmware image is caused by the
+/// un-armed capture, not by a defect in the RAW DMA path.
+///
+/// If this ever flips (a capture channel reads armed in live view), the release
+/// gate is being modeled and this diagnostic should be revisited.
+#[test]
+fn xt1_live_view_arms_no_raw_capture_dma() {
+    let Some(library) = library() else {
+        eprintln!("skipped: set FUJIMOD_FIRMWARE_LIBRARY to a library holding {FIRMWARE}");
+        return;
+    };
+    let mut opened = open_unbooted(&library, request())
+        .unwrap_or_else(|error| panic!("{FIRMWARE}: {}", error.detail));
+    opened
+        .release_holds()
+        .unwrap_or_else(|error| panic!("{FIRMWARE}: {error}"));
+    let report = fujimod_emulator_boot::to_rec(opened.session_mut(), REC_INSTRUCTIONS)
+        .unwrap_or_else(|error| panic!("{FIRMWARE}: {error}"));
+    assert_eq!(report.status, "rec", "{FIRMWARE}: stopped short of REC");
+    assert_eq!(report.ui_mode, REC_MODE, "{FIRMWARE}: reported another UI mode");
+
+    let save = opened
+        .session()
+        .serial_state("peripheral_14_image_input")
+        .expect("image input state");
+    let st = save.get(0).unwrap_or(&save);
+    let r = st["r"].as_array().expect("image input registers");
+    let reg = |off: usize| r[off / 4].as_u64().unwrap_or(0);
+
+    // The sensor clock is running: the live/metering path is driven.
+    assert!(
+        st["sensor_due"].as_u64().is_some(),
+        "{FIRMWARE}: sensor clock is not running (no sensor_due) -- sensor not wired/live"
+    );
+
+    // No sensor RAW capture DMA is armed in live view: every gate in
+    // `input.rs::frame` is clear, so `prepare_raw_channel` is never reached.
+    assert_eq!(reg(0x04) & 1, 0, "{FIRMWARE}: input-enable bit r[1]&1 is set in live view");
+    assert_eq!(reg(0x14), 0, "{FIRMWARE}: an input window (r[0x14]) is programmed in live view");
+    assert_eq!(reg(0x18), 0, "{FIRMWARE}: an input window (r[0x18]) is programmed in live view");
+    assert_eq!(reg(0x35c) & 1, 0, "{FIRMWARE}: RAW channel-2 enable r[0x35c]&1 is set in live view");
+    assert_eq!(reg(0x378) & 1, 0, "{FIRMWARE}: RAW channel-3 enable r[0x378]&1 is set in live view");
+    assert_eq!(reg(0x358), 0, "{FIRMWARE}: a channel-2 destination is programmed in live view");
+
+    // And no capture has completed or is pending.
+    for flag in ["capture_ack", "capture_irq_sent", "raw3_ack", "raw3_irq_sent"] {
+        assert_eq!(
+            st[flag].as_bool(),
+            Some(false),
+            "{FIRMWARE}: image input {flag} is set in live view"
+        );
+    }
+    assert!(st["raw_exposure"].is_null(), "{FIRMWARE}: a RAW exposure is latched in live view");
+    assert!(
+        st["dma"]["deadline"].is_null() && st["raw3_dma"]["deadline"].is_null(),
+        "{FIRMWARE}: a RAW capture DMA is pending in live view"
+    );
+
+    eprintln!(
+        "{FIRMWARE}: live-view REC -- sensor_due={:?}, RAW channels disarmed \
+         (r[1]&1={}, r[0x35c]&1={}, r[0x378]&1={}, dest r[0x358]={:#x}); \
+         native DRAM scanout keeps its 0xFF power-on fill",
+        st["sensor_due"],
+        reg(0x04) & 1,
+        reg(0x35c) & 1,
+        reg(0x378) & 1,
+        reg(0x358),
+    );
+}
+
 /// The stock X-T1 firmware boots past `sata_initialize_controller`: the SATA
 /// host window at 0x9FEC0000 is routed into core0, so the early controller
 /// configuration writes no longer fault unmapped.
