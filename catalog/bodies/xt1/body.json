@@ -840,8 +840,8 @@
               "channels": "image_outputs",
               "frames": "live_image",
               "irq": 44,
-              "routes": "imaging_routes",
-              "memory_outputs": "capture_32_memory_outputs"
+              "memory_outputs": "capture_32_memory_outputs",
+              "routes": "imaging_routes"
             }
           },
           {
@@ -866,8 +866,8 @@
               "channels": "image_outputs",
               "frames": "live_image",
               "irq": 45,
-              "routes": "imaging_routes",
-              "memory_outputs": "capture_32_memory_outputs"
+              "memory_outputs": "capture_32_memory_outputs",
+              "routes": "imaging_routes"
             }
           },
           {
@@ -898,8 +898,6 @@
             "windows": [],
             "model": {
               "kind": "external-frames",
-              "images": "live_image",
-              "statistics": "live_statistics",
               "activity": {
                 "gpio": "serial_gpio",
                 "selection": {
@@ -909,7 +907,9 @@
                     "port": 0
                   }
                 }
-              }
+              },
+              "images": "live_image",
+              "statistics": "live_statistics"
             }
           },
           {
@@ -1661,6 +1661,7 @@
             "model": {
               "kind": "image-input",
               "edges": "capture_14_phase_edges",
+              "memory_outputs": "capture_32_memory_outputs",
               "phase_irqs": [
                 {
                   "core": 0,
@@ -1683,7 +1684,6 @@
                 "core": 0,
                 "line": 38
               },
-              "memory_outputs": "capture_32_memory_outputs",
               "comparator_outputs": [
                 "shutter_release",
                 null,
@@ -2181,18 +2181,18 @@
         "wires": {
           "capture_14_phase_edges": "phase-edges",
           "capture_17_parameters": "parameters",
+          "capture_29_stream": "stream",
+          "capture_32_memory_outputs": "memory-outputs",
           "display_output_hold": {
             "logic-level": false
           },
           "image_outputs": "output-channels",
           "imaging_routes": "irq-routes",
           "release": "software-pulse",
-          "usb_cable": {
+          "shutter_release": {
             "logic-level": false
           },
-          "capture_29_stream": "stream",
-          "capture_32_memory_outputs": "memory-outputs",
-          "shutter_release": {
+          "usb_cable": {
             "logic-level": false
           }
         }
@@ -2226,6 +2226,11 @@
           "output_settle_ticks": 2,
           "reset_ready": true
         },
+        "companion": {
+          "kind": "fe80-processing",
+          "irq": 88,
+          "pixels_per_tick": 64
+        },
         "control_bus0": {
           "kind": "i2c",
           "modes": [
@@ -2251,6 +2256,12 @@
           "stop_ticks": 2,
           "output_hold": true
         },
+        "dram_controller": {
+          "kind": "dram"
+        },
+        "dram_phy": {
+          "kind": "dram-phy"
+        },
         "face_detector": {
           "kind": "face-detector",
           "mode": "configuration"
@@ -2271,10 +2282,22 @@
           "copy_profile": "vg-32bpp-untile-unrotated",
           "clear_profile": "declared-vg-ui-primitives-unmeasured"
         },
+        "hdmi": {
+          "kind": "hdmi"
+        },
         "hdmisink": {
           "kind": "hdmi-sink",
           "connected": false,
           "edid": []
+        },
+        "image_combination": {
+          "kind": "image-combination",
+          "reset_ticks": 16,
+          "arithmetic": "packed_image_unmeasured",
+          "clock": {
+            "kind": "throughput",
+            "bytes_per_tick": 256
+          }
         },
         "image_output_0": {
           "kind": "output-channel",
@@ -2296,6 +2319,10 @@
           "geometry": "skip_incomplete",
           "diagnostic_reads": true
         },
+        "image_scaler": {
+          "kind": "scaler",
+          "completion_ticks": 2
+        },
         "irq0": {
           "kind": "exr2-interrupt-controller",
           "arbitration": "active-bitmap"
@@ -2312,6 +2339,9 @@
           "kind": "lz",
           "resize": "declared_packed_pyramid",
           "resize_ticks": 50000
+        },
+        "memory_dma": {
+          "kind": "memory-dma"
         },
         "nand": {
           "kind": "nand",
@@ -2388,9 +2418,82 @@
             }
           }
         },
+        "peripheral_17_parameters": {
+          "kind": "parameters"
+        },
+        "peripheral_22_outputcontrol": {
+          "kind": "block86000"
+        },
         "peripheral_26_displayformatter": {
           "kind": "formatter",
           "latch_delay": 2
+        },
+        "peripheral_26_prefilter": {
+          "kind": "prefilter",
+          "completion_ticks": 1000,
+          "reset_ticks": 16
+        },
+        "peripheral_27_raw_statistics": {
+          "kind": "raw-statistics",
+          "completion_ticks": 1000,
+          "reset_ticks": 16
+        },
+        "peripheral_28_still_processor": {
+          "kind": "still-processor",
+          "completion_ticks": 1000,
+          "cfa": [
+            0,
+            2,
+            1,
+            2,
+            0,
+            1,
+            1,
+            1,
+            0,
+            1,
+            1,
+            2,
+            1,
+            1,
+            2,
+            1,
+            1,
+            0,
+            2,
+            0,
+            1,
+            0,
+            2,
+            1,
+            1,
+            1,
+            2,
+            1,
+            1,
+            0,
+            1,
+            1,
+            0,
+            1,
+            1,
+            2
+          ]
+        },
+        "peripheral_29_warp": {
+          "kind": "warp",
+          "completion_ticks": 1000,
+          "stop_ticks": 16
+        },
+        "peripheral_31_jpeg_encoder": {
+          "kind": "jpeg-encoder",
+          "completion_ticks": 1000,
+          "reset_ticks": 2
+        },
+        "peripheral_33_jpeg_decoder": {
+          "kind": "jpeg-decoder",
+          "completion_ticks": 1000,
+          "reset_ticks": 2
         },
         "peripheral_8_pulseoutputs": {
           "kind": "exr2-pulse",
@@ -2441,6 +2544,9 @@
         "release": {
           "kind": "core-release",
           "released": false
+        },
+        "reset_control": {
+          "kind": "reset"
         },
         "scanout": {
           "kind": "scanout",
@@ -2526,116 +2632,10 @@
           "kind": "usb",
           "endpoints": null
         },
-        "companion": {
-          "kind": "fe80-processing",
-          "irq": 88,
-          "pixels_per_tick": 64
-        },
-        "dram_controller": {
-          "kind": "dram"
-        },
-        "dram_phy": {
-          "kind": "dram-phy"
-        },
-        "reset_control": {
-          "kind": "reset"
-        },
-        "memory_dma": {
-          "kind": "memory-dma"
-        },
-        "peripheral_17_parameters": {
-          "kind": "parameters"
-        },
-        "hdmi": {
-          "kind": "hdmi"
-        },
-        "peripheral_22_outputcontrol": {
-          "kind": "block86000"
-        },
-        "image_scaler": {
-          "kind": "scaler",
-          "completion_ticks": 2
-        },
         "window_analysis": {
           "kind": "window-analysis",
           "arithmetic": "y16_gradients_and_local_tracking",
           "ticks_per_window": 1000
-        },
-        "image_combination": {
-          "kind": "image-combination",
-          "reset_ticks": 16,
-          "arithmetic": "packed_image_unmeasured",
-          "clock": {
-            "kind": "throughput",
-            "bytes_per_tick": 256
-          }
-        },
-        "peripheral_26_prefilter": {
-          "kind": "prefilter",
-          "completion_ticks": 1000,
-          "reset_ticks": 16
-        },
-        "peripheral_27_raw_statistics": {
-          "kind": "raw-statistics",
-          "completion_ticks": 1000,
-          "reset_ticks": 16
-        },
-        "peripheral_28_still_processor": {
-          "kind": "still-processor",
-          "completion_ticks": 1000,
-          "cfa": [
-            0,
-            2,
-            1,
-            2,
-            0,
-            1,
-            1,
-            1,
-            0,
-            1,
-            1,
-            2,
-            1,
-            1,
-            2,
-            1,
-            1,
-            0,
-            2,
-            0,
-            1,
-            0,
-            2,
-            1,
-            1,
-            1,
-            2,
-            1,
-            1,
-            0,
-            1,
-            1,
-            0,
-            1,
-            1,
-            2
-          ]
-        },
-        "peripheral_29_warp": {
-          "kind": "warp",
-          "completion_ticks": 1000,
-          "stop_ticks": 16
-        },
-        "peripheral_31_jpeg_encoder": {
-          "kind": "jpeg-encoder",
-          "completion_ticks": 1000,
-          "reset_ticks": 2
-        },
-        "peripheral_33_jpeg_decoder": {
-          "kind": "jpeg-decoder",
-          "completion_ticks": 1000,
-          "reset_ticks": 2
         }
       },
       "mcu": {
@@ -2645,11 +2645,11 @@
       },
       "ticks_per_second": 12000000,
       "attachments": {
-        "serial_part": [
-          "banked-lens"
-        ],
         "contact_cams": [
           "xt1-acquisition-contacts"
+        ],
+        "serial_part": [
+          "banked-lens"
         ]
       },
       "card_contacts": {
@@ -3058,7 +3058,6 @@
           }
         ]
       },
-      "limits": [],
       "imaging": {
         "capture_color": {
           "basis": "Declared synthetic X-Trans input with fixed inverse-gain RGB normalization. CFA phase and spectral response are unmeasured on this body. Radiometry is the X70's X-Trans CMOS II sensor law (same sensor, same mode-236 drive). No lens is mounted (SHOOT WITHOUT LENS), so there is no projection. The 15 cd/m2 scene reproduces the camera's lens-off AE evaluation (+752..+800). Image-input comparators 0 and 1 release the first and second curtains (camera snapshots); light runs from comparator 0's edge to comparator 1's plus 0.42 ms, which gives nominal + 0.2..0.3 ms at 1/4000 and 1/250 as measured.",
@@ -3209,7 +3208,8 @@
           "period_ticks": 1200000,
           "width": 4992
         }
-      }
+      },
+      "limits": []
     },
     "reset_inputs": {
       "execution_scope": "offline-boot-development",
@@ -3275,6 +3275,16 @@
     "page_bytes": 2048,
     "pages_per_block": 64,
     "spare_bytes": 512
+  },
+  "sensor": {
+    "part_id": "x70-image-sensor",
+    "connection_id": "sensor-bus",
+    "control_bus": {
+      "polarity_selector": 1,
+      "controller_id": "control-bus0",
+      "channel": 0,
+      "address": 28
+    }
   },
   "card_slot": {
     "part_id": "sd-card",
@@ -3606,16 +3616,6 @@
     "x70-image-sensor",
     "xt1-acquisition-contacts"
   ],
-  "sensor": {
-    "part_id": "x70-image-sensor",
-    "connection_id": "sensor-bus",
-    "control_bus": {
-      "polarity_selector": 1,
-      "controller_id": "control-bus0",
-      "channel": 0,
-      "address": 28
-    }
-  },
   "wiring": [
     {
       "source_id": "sensor-bus",
