@@ -2233,3 +2233,114 @@ fn started_comparators_fire_once_at_their_frame_point_and_release_the_curtains()
     assert_eq!(read(&mut d, &mut h, 0xfff100c4), 0x3);
     assert!(!first.high());
 }
+
+/// GUARD: the sensor RAW capture DMA (channel 2) actually lands structured
+/// sensor pixels in the destination DRAM.
+///
+/// WHY THIS TEST EXISTS. The X-T1 display scans DRAM out natively, and power-on
+/// DRAM is filled with 0xFF (a blank white raster). If the firmware-driven
+/// capture path never overwrites that fill, the displayed/read-back image stays
+/// white regardless of the scene. This test anchors the one mechanism the whole
+/// firmware photo path depends on, independently of any firmware: with the RAW
+/// readout armed (an input window, the input-enable bit `r[1] & 1`, and the
+/// channel-2 enable bit `r[0x35c] & 1`), one sensor frame's RAW readout is
+/// transferred by DMA to the channel-2 destination `r[0x358]`, replacing the
+/// 0xFF fill with the sensor's own samples.
+///
+/// It drives a plain (non-radiometric) sensor carrying a known Raw16 scene, so
+/// the samples reach DRAM unchanged by any exposure model and can be checked
+/// byte for byte. All addresses are device register offsets (e.g. `0x35c`), not
+/// firmware addresses.
+#[test]
+fn channel2_raw_dma_lands_structured_sensor_pixels_in_dram() {
+    use fujimod_emulator_imaging::scene::{Frame, FramePixels, SensorFrames};
+    use std::sync::{Arc, Mutex};
+    const DEST: usize = 0x8000;
+    const WIDTH: usize = 8;
+    // A one-row scene with eight distinct, non-0xFF samples (0x0100..=0x0807).
+    let samples: Vec<u16> = (0..WIDTH as u16).map(|i| 0x0100 + i * 0x0101).collect();
+    let frames = Arc::new(Mutex::new(SensorFrames::new(
+        Frame::new(WIDTH, 1, FramePixels::Raw16(samples.clone())).unwrap(),
+    )));
+    let sensor = fujimod_emulator_parts_sensor::sensor::Sensor::new(
+        fujimod_emulator_parts_sensor::sensor::Options {
+            width: WIDTH,
+            height: 1,
+            image_area: [0, 0, WIDTH, 1],
+            cfa: cfa(),
+            black: 0,
+            full_scale: 4095,
+            reference_white: [256; 3],
+        },
+        frames,
+    )
+    .unwrap();
+    let mut wiring = input_wiring();
+    wiring.frame_period = Some(Arc::new(Mutex::new(10)));
+    wiring.sensor = Some(sensor);
+    let mut options = input_options();
+    // Only has to be Some to satisfy the ClockSource::Sensor constructor; the
+    // frame timing comes from `frame_period` (10) via `selected_period`, so keep
+    // the two in step rather than leaving a misleading second period here.
+    options.sensor_period_ticks = Some(10);
+    options.clock = Some(fujimod_emulator_imaging::exr2_isp::options::input::Clock {
+        mode: fujimod_emulator_imaging::exr2_isp::options::input::ClockMode::InputEnable,
+        source: fujimod_emulator_imaging::exr2_isp::options::input::ClockSource::Sensor {},
+        secondary: false,
+        companion_secondary: false,
+        gate_start_edges: false,
+    });
+    let mut device = ImageInput::new(options, wiring).unwrap();
+    let mut host = TestHost::new();
+
+    // Power-on DRAM is the 0xFF blank the display scans out.
+    host.ram[DEST..DEST + WIDTH * 2].fill(0xff);
+
+    // Enable the input clock and select the sensor source.
+    write(&mut device, &mut host, 0xfff10048, 1);
+    advance(&mut device, &mut host, 3);
+    write(&mut device, &mut host, 0xfff1038c, 0x10003);
+
+    // Arm channel-2 RAW: a bounded input window, the input-enable bit, a
+    // supported burst format with the completion interrupt, the destination and
+    // the channel-2 enable bit.
+    for (offset, value) in [
+        (0x14, (WIDTH as u32) - 1), // input window: left 0, column count
+        (0x18, 0),                  // input window: top 0, one row
+        (0x24, WIDTH as u32),       // active columns bound the readout
+        (0x04, 1),                  // r[1] bit 0: input enabled
+        (0x354, 0x10300000),        // burst format 3, completion IRQ enabled
+        (0x358, DEST as u32),       // channel-2 destination
+        (0x35c, 1),                 // r[0x35c] bit 0: channel-2 enabled
+        (0x360, 0),                 // no extra row stride
+    ] {
+        write(&mut device, &mut host, 0xfff10000 + offset, value);
+    }
+
+    // Clock sensor frames until the RAW readout completes (channel-2 completion
+    // is the raw IRQ, core 0 line 36).
+    for tick in [10, 20, 30, 40] {
+        advance(&mut device, &mut host, tick);
+    }
+    assert!(
+        host.irqs.contains(&(0, 36)),
+        "channel-2 RAW DMA never completed (no raw IRQ 36): {:?}",
+        host.irqs
+    );
+
+    // THE PROOF: the destination row is no longer the 0xFF blank, and it is the
+    // sensor's own samples, byte for byte in little-endian order.
+    let written = &host.ram[DEST..DEST + WIDTH * 2];
+    assert_ne!(
+        written,
+        [0xffu8; WIDTH * 2],
+        "destination DRAM is still the 0xFF blank after the RAW DMA"
+    );
+    // The sensor samples are themselves structured (not a single flat value), so
+    // the exact byte-for-byte match below also proves structured content transits.
+    let expected: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    assert_eq!(
+        written, &expected[..],
+        "channel-2 RAW DMA did not land the sensor's samples in DRAM"
+    );
+}
