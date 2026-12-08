@@ -1,5 +1,7 @@
 //! Located storage and readable processor-state facts from mapped firmware.
 //! Names nominate candidates; decoded instructions and mapped tables verify them.
+mod control_ids;
+pub use control_ids::{claim_targets, control_ids, to_ordered_string};
 mod exr2;
 mod exr2_execution;
 pub use exr2_execution::exr2_execution;

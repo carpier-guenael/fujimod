@@ -2321,8 +2321,10 @@ name = "fujimod-corpus"
 version = "0.1.0"
 dependencies = [
  "capstone",
+ "fujimod-catalog-controls",
  "fujimod-firmware",
  "fujimod-workspace-hack",
+ "jsonschema",
  "regex",
  "rusqlite",
  "serde",
