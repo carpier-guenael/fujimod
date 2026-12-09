@@ -35,8 +35,12 @@
 //!   * **lens-present** — GPIO/contact DRAM mirror at 0x400a00c0: writing 0x40
 //!     (bit6 set, bit7 clear) gives state 1 = "present / communicating"
 //!     (RE by `exr2_lens_present.rs`).
+//!   * **release/focus priority** — NVRAM backup store offset 0x0142, bit 6:
+//!     stock 0x01 (bit6=0 = FOCUS priority). Setting bit 6 (→0x41) switches
+//!     to RELEASE priority, allowing the shutter to fire without AF lock.
+//!     A/B dump confirmed on hardware 2026-12-09 at global address 0x00c27ea6.
 //!
-//! `shoot_without_lens_and_lens_present_unblocks_capture` combines both pokes
+//! `shoot_without_lens_and_lens_present_unblocks_capture` combines all three pokes
 //! and runs a full S1+S2 press to test whether the gate opens.
 //!
 //! `full_shutter_press_from_rec_writes_a_jpeg_to_the_card` is the aspirational
@@ -320,6 +324,11 @@ const UNBLOCKED_CHUNKS: u32 = 20;
 const PENDING_MODE_ADDR: u64 = 0x00C4_6A98;
 /// Input_pending flag address: 0xC46AB0 (from firmware.json readiness.input_pending).
 const INPUT_PENDING_ADDR: u64 = 0x00C4_6AB0;
+/// NVRAM backup store byte containing RELEASE/FOCUS PRIORITY (bit 6).
+/// Offset 0x0142 (322) in backup store → global address 0x00c27ea6.
+/// Stock = 0x01 (bit6=0 = FOCUS priority), patched = 0x41 (bit6=1 = RELEASE priority).
+/// A/B dump confirmed on hardware 2026-12-09.
+const RELEASE_FOCUS_PRIORITY_ADDR: u64 = 0x00c2_7ea6;
 
 /// Scanner stable byte for MF (manual focus) switch — scanner base 0xAF5400,
 /// entry index 27 (MF_AF_M), stride 28, stable offset +0x15.
@@ -362,6 +371,12 @@ fn poke_focus_mf(opened: &mut fujimod_emulator_camera::Opened) {
     write_byte(opened, MF_SCANNER_STABLE, 1);
     write_byte(opened, AFS_SCANNER_STABLE, 0);
     write_byte(opened, AFC_SCANNER_STABLE, 0);
+}
+
+fn poke_release_priority(opened: &mut fujimod_emulator_camera::Opened) {
+    let stock = read_byte(opened, RELEASE_FOCUS_PRIORITY_ADDR);
+    let patched = stock | 0x40; // set bit 6 → RELEASE priority
+    write_byte(opened, RELEASE_FOCUS_PRIORITY_ADDR, patched);
 }
 
 fn poke_release_ready(opened: &mut fujimod_emulator_camera::Opened) {
@@ -423,6 +438,11 @@ fn shoot_without_lens_and_lens_present_unblocks_capture() {
     assert_eq!(verify, patched, "shoot_without_lens poke did not land");
     eprintln!("shoot_without_lens poked: 0x{stock:02x} → 0x{patched:02x}");
 
+    // Poke RELEASE/FOCUS PRIORITY → RELEASE (set bit 6 at 0x00c27ea6).
+    poke_release_priority(&mut opened);
+    let rfp = read_byte(&opened, RELEASE_FOCUS_PRIORITY_ADDR);
+    eprintln!("release/focus priority poked: 0x{rfp:02x} (bit6={})", (rfp & 0x40) != 0);
+
     // Poke lens-present mirror AND clear the release-readiness guard so the
     // firmware recomputes from the new lens status. Without clearing the guard,
     // the firmware returns the stale boot-time result (3 = no lens attached).
@@ -469,6 +489,7 @@ fn shoot_without_lens_and_lens_present_unblocks_capture() {
         poke_focus_mf(&mut opened);
         poke_lens_present(&mut opened);
         poke_release_ready(&mut opened);
+        poke_release_priority(&mut opened);
         write_byte(&mut opened, SHOOT_WITHOUT_LENS_ADDR, patched);
         settle(&mut opened, CAPTURE_CHUNK_INSTRUCTIONS);
         let snap = fujimod_emulator_boot::to_rec(opened.session_mut(), 1).expect("snapshot");
@@ -620,6 +641,7 @@ fn direct_pending_mode_poke_triggers_capture_pipeline() {
     write_byte(&mut opened, SHOOT_WITHOUT_LENS_ADDR, patched);
     poke_lens_present(&mut opened);
     poke_release_ready(&mut opened);
+    poke_release_priority(&mut opened);
     poke_focus_mf(&mut opened);
     settle(&mut opened, SETTLE_INSTRUCTIONS);
 
@@ -678,6 +700,7 @@ fn direct_pending_mode_poke_triggers_capture_pipeline() {
     for chunk in 0..UNBLOCKED_CHUNKS {
         poke_lens_present(&mut opened);
         poke_release_ready(&mut opened);
+        poke_release_priority(&mut opened);
         write_byte(&mut opened, SHOOT_WITHOUT_LENS_ADDR, patched);
         let pm = read_u32(&opened, PENDING_MODE_ADDR);
         if pm == 0 {
