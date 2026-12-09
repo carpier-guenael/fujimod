@@ -308,16 +308,23 @@ fn held_shutter_runs_the_live_sensor_but_the_stock_firmware_issues_no_capture() 
 const SHOOT_WITHOUT_LENS_ADDR: u64 = 0x00c2_7ddb;
 /// Firmware GPIO/contact DRAM mirror, lens-mount status word (port 48).
 const LENS_STATUS_MIRROR: u64 = 0x400a_00c0;
-/// Minimal "lens present / communicating" encoding: state 1.
+/// Real lens mirror value measured on hardware (HW SM trace 2026-12-09).
+/// Stock with XF lens mounted = 0x16. Previous poke of 0x40 gave readiness=1
+/// but real hardware shows readiness=2 with lens_mirror=0x16.
+const LENS_MIRROR_HW: u8 = 0x16;
+/// Legacy poke value for compatibility (lookup table entry[1] result=1).
 const LENS_PRESENT_BYTE: u8 = 0x40;
 /// Firmware-cached release readiness result. FUN_0087c3e8 computes this from the
-/// lens-status lookup table at 0xa7c6d4; value 1 = READY, anything else = blocked.
-/// The firmware computes it once and guards reentry with RELEASE_COMPUTED_GUARD.
+/// lens-status lookup table at 0xa7c6d4. HW SM trace 2026-12-09: real value with
+/// lens mounted = 2 (not 1 as previously assumed, not 3 = no lens).
 const RELEASE_READINESS_RESULT: u64 = 0x00b6_df4c;
 /// Guard variable for the release readiness computation. When non-zero, the
 /// firmware returns the cached RELEASE_READINESS_RESULT without recomputing.
-/// Must be cleared to 0 after changing the lens mirror to force recomputation.
 const RELEASE_COMPUTED_GUARD: u64 = 0x00b6_df50;
+/// SM_shoot state machine at 0x0173CBEC. HW SM trace 2026-12-09:
+///   repos=4, S1=0 (AF/AE done, ready to fire), S2=4, post=4.
+/// In the emulator SM_shoot stays at 4 through S1 (AF/AE never completes).
+const SM_SHOOT_ADDR: u64 = 0x0173_CBEC;
 /// Generous capture budget when all gates are opened.
 const UNBLOCKED_CHUNKS: u32 = 20;
 /// Pending-mode address in the shooting state struct: 0xC46A98 (from firmware.json).
@@ -371,6 +378,36 @@ fn poke_focus_mf(opened: &mut fujimod_emulator_camera::Opened) {
     write_byte(opened, MF_SCANNER_STABLE, 1);
     write_byte(opened, AFS_SCANNER_STABLE, 0);
     write_byte(opened, AFC_SCANNER_STABLE, 0);
+}
+
+fn poke_lens_hw(opened: &mut fujimod_emulator_camera::Opened) {
+    let word = [LENS_MIRROR_HW, 0, 0, 0];
+    opened
+        .session_mut()
+        .board
+        .write_physical(LENS_STATUS_MIRROR, &word)
+        .expect("write lens-status mirror (HW value)");
+}
+
+fn poke_sm_shoot_ready(opened: &mut fujimod_emulator_camera::Opened) {
+    opened
+        .session_mut()
+        .board
+        .write_physical(SM_SHOOT_ADDR, &0u32.to_le_bytes())
+        .expect("write SM_shoot = 0 (ready)");
+}
+
+fn poke_release_ready_hw(opened: &mut fujimod_emulator_camera::Opened) {
+    opened
+        .session_mut()
+        .board
+        .write_physical(RELEASE_READINESS_RESULT, &2u32.to_le_bytes())
+        .expect("write release readiness = 2 (HW value)");
+    opened
+        .session_mut()
+        .board
+        .write_physical(RELEASE_COMPUTED_GUARD, &1u32.to_le_bytes())
+        .expect("set release guard to computed");
 }
 
 fn poke_release_priority(opened: &mut fujimod_emulator_camera::Opened) {
@@ -543,6 +580,138 @@ fn shoot_without_lens_and_lens_present_unblocks_capture() {
             eprintln!(
                 "VERDICT: shoot_without_lens + lens_present + guard_clear did NOT unblock capture. \
                  capture_issued={} — a further gate remains.",
+                capture_issued(&opened),
+            );
+        }
+    }
+}
+
+/// HW-calibrated capture attempt: use the real hardware values measured on
+/// 2026-12-09 (SM trace with lens mounted). Key insight: SM_shoot must be 0
+/// (not 4) for S2 to trigger capture. On real hardware, S1 half-press drives
+/// SM_shoot from 4→0 (AF/AE complete); in the emulator it stays at 4.
+/// This test pokes SM_shoot=0 + lens_mirror=0x16 + readiness=2 (all HW values)
+/// alongside the NVRAM gates, then fires S2.
+#[test]
+fn hw_calibrated_sm_shoot_poke_triggers_capture() {
+    let Ok(library) = Library::from_env() else {
+        eprintln!("skipped: set FUJIMOD_FIRMWARE_LIBRARY");
+        return;
+    };
+    if library.firmware(FIRMWARE).is_err() {
+        eprintln!("skipped: library lacks {FIRMWARE}");
+        return;
+    }
+    let mut opened = open_unbooted(&library, request()).expect("open xt1");
+    opened.release_holds().expect("release holds");
+    let before = fujimod_emulator_boot::to_rec(opened.session_mut(), TO_REC_INSTRUCTIONS)
+        .expect("run stock loader");
+    assert_eq!(before.status, "rec");
+    assert_eq!(before.ui_mode, REC_MODE);
+
+    // Read SM_shoot at boot.
+    let sm_boot = read_u32(&opened, SM_SHOOT_ADDR);
+    eprintln!("SM_shoot at boot = {sm_boot} (expected 4)");
+
+    // Open all NVRAM gates.
+    let stock = read_byte(&opened, SHOOT_WITHOUT_LENS_ADDR);
+    write_byte(&mut opened, SHOOT_WITHOUT_LENS_ADDR, stock & !0x80);
+    poke_release_priority(&mut opened);
+
+    // Poke HW-calibrated values.
+    poke_lens_hw(&mut opened);
+    poke_release_ready_hw(&mut opened);
+    poke_focus_mf(&mut opened);
+    settle(&mut opened, SETTLE_INSTRUCTIONS);
+
+    // Card baseline.
+    let mount = opened.session().card_state("sd").expect("card state");
+    assert!(mount.present, "no SD card");
+    assert!(!mount.protected, "SD write-protected");
+    let mount_revision = mount.revision.expect("card revision");
+    let seeded = dscf_files(&opened.session().card_tree("sd", None).expect("tree"));
+    assert!(seeded.is_empty(), "pre-seeded DSCF: {seeded:?}");
+
+    // S1 half-press.
+    poke_lens_hw(&mut opened);
+    poke_release_ready_hw(&mut opened);
+    press(&mut opened, S1_PIN, true);
+    settle(&mut opened, SETTLE_INSTRUCTIONS);
+
+    let sm_after_s1 = read_u32(&opened, SM_SHOOT_ADDR);
+    eprintln!("SM_shoot after S1 settle = {sm_after_s1} (HW nominal = 0)");
+
+    // Poke SM_shoot=0 (simulate AF/AE completion that doesn't happen offline).
+    poke_sm_shoot_ready(&mut opened);
+    let sm_poked = read_u32(&opened, SM_SHOOT_ADDR);
+    eprintln!("SM_shoot poked to {sm_poked}");
+
+    // Re-poke all gates before S2.
+    poke_lens_hw(&mut opened);
+    poke_release_ready_hw(&mut opened);
+    poke_release_priority(&mut opened);
+    write_byte(&mut opened, SHOOT_WITHOUT_LENS_ADDR, stock & !0x80);
+
+    // S2 full-press.
+    press(&mut opened, S2_PIN, true);
+
+    // Capture budget with re-pokes each chunk.
+    let mut captured = None;
+    for chunk in 0..UNBLOCKED_CHUNKS {
+        poke_sm_shoot_ready(&mut opened);
+        poke_lens_hw(&mut opened);
+        poke_release_ready_hw(&mut opened);
+        poke_release_priority(&mut opened);
+        poke_focus_mf(&mut opened);
+        write_byte(&mut opened, SHOOT_WITHOUT_LENS_ADDR, stock & !0x80);
+        settle(&mut opened, CAPTURE_CHUNK_INSTRUCTIONS);
+
+        let snap = fujimod_emulator_boot::to_rec(opened.session_mut(), 1).expect("snapshot");
+        assert!(snap.failure.is_none(), "run faulted: {:?}", snap.failure);
+        let revision = opened
+            .session()
+            .card_state("sd")
+            .expect("card state")
+            .revision
+            .expect("revision");
+        let tree = opened.session().card_tree("sd", None).expect("tree");
+        let files = dscf_files(&tree);
+        let sm = read_u32(&opened, SM_SHOOT_ADDR);
+        let readiness = read_release_readiness(&opened);
+        eprintln!(
+            "chunk {}: cap={} SM_shoot={sm} readiness={readiness} pm={} rev={revision} DSCF={files:?}",
+            chunk + 1,
+            capture_issued(&opened),
+            snap.pending_mode,
+        );
+        if let Some((path, bytes)) = files
+            .into_iter()
+            .find(|(p, _)| !seeded.iter().any(|(s, _)| s == p))
+        {
+            captured = Some((path, bytes, revision));
+            break;
+        }
+    }
+
+    match captured {
+        Some((path, bytes, revision)) => {
+            eprintln!("CAPTURED: {path} ({bytes} bytes) at revision {revision}");
+            let jpeg = opened
+                .session()
+                .card_read("sd", &path, None, 96 * 1024 * 1024)
+                .expect("read JPEG");
+            assert!(jpeg.len() >= 2, "file too small");
+            assert_eq!(&jpeg[..2], &[0xFF, 0xD8], "missing SOI FF D8");
+            assert!(revision > mount_revision, "revision did not advance");
+            eprintln!(
+                "VERDICT: HW-calibrated pokes (SM_shoot=0 + lens=0x16 + readiness=2) \
+                 UNBLOCK capture. Promote the graal test."
+            );
+        }
+        None => {
+            eprintln!(
+                "VERDICT: HW-calibrated pokes did NOT unblock capture. \
+                 SM_shoot poke alone is insufficient — capture_issued={}.",
                 capture_issued(&opened),
             );
         }
