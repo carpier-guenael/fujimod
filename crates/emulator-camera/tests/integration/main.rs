@@ -2,6 +2,7 @@
 
 mod catalog_plans;
 mod exr2_controls_panel;
+mod exr2_dump_release_path;
 mod exr2_e2e_capture;
 mod exr2_input_scene;
 mod exr2_lens_present;
