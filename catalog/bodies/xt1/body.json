@@ -2439,7 +2439,8 @@
             },
             "secondary": true,
             "companion_secondary": true,
-            "gate_start_edges": true
+            "gate_start_edges": true,
+            "raw_delay_lines": 3
           },
           "sensor_period_ticks": null,
           "raw_dma_ticks": 1000,
