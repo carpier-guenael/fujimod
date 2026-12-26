@@ -5,6 +5,22 @@
   "firmware_id": "xt1-552",
   "inputs": [
     {
+      "id": "row-12",
+      "target": {
+        "kind": "control",
+        "control_id": "movie_record_button"
+      },
+      "basis": "A kind_2 row of the 5.52 scan table: pad 1.4, released high, physical key 62, named KEY_FUNCTION3 in the firmware's key-name table. 5.52 has no scan row for KEY_MOVIE_REC (52). In the emulator a press on pad 1.4 opens the movie screen, starts a recording (the remaining-time counter counts down) and a second press stores DSCF0001.MOV. Read from the firmware and the emulator, not measured on a camera."
+    },
+    {
+      "id": "row-16",
+      "target": {
+        "kind": "control",
+        "control_id": "view_mode_button"
+      },
+      "basis": "A kind_2 row of the 5.52 scan table: pad 3.10, released high, physical key 546, debug key VIEW. In the emulator a press shows EVF ONLY and moves the picture to the viewfinder panel, a later press LCD ONLY. Read from the firmware and the emulator, not measured on a camera."
+    },
+    {
       "id": "row-34",
       "target": {
         "kind": "control",

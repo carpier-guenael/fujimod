@@ -30,8 +30,9 @@
 //! DRIVABLE TODAY (claimed + realizable): the selector pad + OK, the Q and
 //! DISP rear ADC keys, the AE-L / AF-L / Fn1 / PLAY / DELETE GPIO buttons,
 //! the metering and focus-mode switches, and the shutter-speed and
-//! exposure-compensation dials, whose scanner rows are claimed by hand in
-//! `control-links.json` (asserted supported). These are driven through the panel's own `set_key` resolution and asserted
+//! exposure-compensation dials, the VIEW MODE and movie-record buttons, whose
+//! scanner rows are claimed by hand in `control-links.json`, and the rear
+//! command dial's encoder (asserted supported). These are driven through the panel's own `set_key` resolution and asserted
 //! accepted; PLAY is driven to an OBSERVABLE firmware state change (the UI
 //! mode leaves REC, or a mode change is latched), proving the panel path reaches the firmware.
 //!
@@ -39,9 +40,6 @@
 //!   * `focus_assist_button` (`FOCUS`, ADC ch9) -- wired in `controls.json`,
 //!     but its located input stays `unclaimed` until the control-ids facts
 //!     are regenerated from it.
-//!   * `view_mode_button` -- claimed, but its key `EVF_LCD` has no electrical
-//!     source in the scanner (debug-only input), so the panel cannot compile
-//!     it.
 //!   * `sensitivity_dial` (ISO) and `drive_dial` -- claimed, but a position
 //!     (`H1` / `CL`) has no non-empty band against the stock loaded
 //!     calibration, so the dial is unavailable at default config.
@@ -170,6 +168,9 @@ fn xt1_control_panel_surface_is_wired_and_drivable_from_rec() {
         "focus_mode_selector",
         "shutter_speed_dial",
         "exposure_compensation_dial",
+        "view_mode_button",
+        "movie_record_button",
+        "rear_command_dial",
     ];
     for id in drivable {
         assert!(
@@ -195,21 +196,6 @@ fn xt1_control_panel_surface_is_wired_and_drivable_from_rec() {
         );
     }
 
-    // BLOCKED: view_mode_button is claimed but its key (EVF_LCD) has no
-    // electrical source -- it is a debug-only input with no scanner row.
-    {
-        let control = input("view_mode_button");
-        assert!(
-            !control.supported,
-            "view_mode_button is now supported -- wire its electrical source \
-             and promote it to the drivable set"
-        );
-        let reason = control.unavailable.clone().unwrap_or_default();
-        assert!(
-            reason.contains("no electrical source"),
-            "view_mode_button blocked for an unexpected reason: {reason}"
-        );
-    }
     for (id, position) in [("sensitivity_dial", "H1"), ("drive_dial", "CL")] {
         let control = input(id);
         assert!(

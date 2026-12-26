@@ -2213,6 +2213,38 @@ mod tests {
         }
     }
 
+    /// The X-T1's VIEW MODE and movie-record buttons are claimed through
+    /// hand-authored links, and their active-low pads rest released.
+    #[test]
+    fn xt1_view_and_movie_buttons_are_wired_to_pads_that_rest_released() {
+        let body: serde_json::Value =
+            serde_json::from_str(include_str!("../../../catalog/bodies/xt1/body.json")).unwrap();
+        let levels =
+            body["hardware"]["board"]["native_device_inputs"]["serial_gpio"]["input_levels"]
+                .as_array()
+                .unwrap();
+        let selection = ReferenceCatalog::bundled()
+            .unwrap()
+            .resolve_firmware("xt1-552")
+            .unwrap();
+        let located = super::locate(&selection).unwrap();
+        for (control, port, pin) in [("view_mode_button", 3, 10), ("movie_record_button", 1, 4)] {
+            let row = located
+                .controls
+                .iter()
+                .find(|row| row.id == control)
+                .unwrap();
+            assert!(
+                row.unavailable.is_none(),
+                "{control}: {:?}",
+                row.unavailable
+            );
+            assert!(!row.input.is_empty(), "{control}");
+            let level = levels[port].as_u64().unwrap();
+            assert_eq!(level >> pin & 1, 1, "{control} rests pressed");
+        }
+    }
+
     /// The X-T4's dial keys come from its encoder records, not from scanner
     /// rows; the body's ADC dial input turns them.
     #[test]

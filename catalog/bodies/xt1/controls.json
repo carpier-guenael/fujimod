@@ -756,6 +756,9 @@
       "location": "top",
       "manual_page": 31,
       "icon": "record",
+      "connection_ids": [
+        "controls-gpio-1-4"
+      ],
       "assignable": false,
       "pushable": true,
       "default_function": "Start or stop movie recording.",
@@ -763,8 +766,8 @@
       "behavior": {
         "kind": "button",
         "press": {
-          "kind": "debug_key",
-          "name": "MOVIE_REC"
+          "kind": "native_input",
+          "name": "KEY_FUNCTION3"
         }
       }
     },
@@ -1343,6 +1346,9 @@
       "location": "rear",
       "manual_page": 19,
       "face": "VIEW/MODE",
+      "connection_ids": [
+        "controls-gpio-3-10"
+      ],
       "assignable": false,
       "pushable": true,
       "default_function": "Cycle through EYE SENSOR, EVF ONLY, EVF ONLY + E, and LCD ONLY display modes.",
@@ -1351,7 +1357,7 @@
         "kind": "button",
         "press": {
           "kind": "debug_key",
-          "name": "EVF_LCD"
+          "name": "VIEW"
         }
       }
     }

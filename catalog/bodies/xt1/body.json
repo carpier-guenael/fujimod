@@ -642,6 +642,37 @@
                       }
                     ]
                   }
+                },
+                {
+                  "endpoint": {
+                    "kind": "panel",
+                    "options": {
+                      "used_mask": 65535
+                    }
+                  },
+                  "gpio": "serial_gpio",
+                  "options": {
+                    "base": 4294459456,
+                    "queue": "single",
+                    "selection": [
+                      {
+                        "high": false,
+                        "pin": {
+                          "pin": 1,
+                          "port": 11
+                        }
+                      }
+                    ],
+                    "transfer_ticks": 4,
+                    "transports": [
+                      {
+                        "bits": 16,
+                        "configuration": 24,
+                        "control": 224,
+                        "receive": false
+                      }
+                    ]
+                  }
                 }
               ]
             }
@@ -1663,6 +1694,7 @@
               "kind": "image-input",
               "edges": "capture_14_phase_edges",
               "memory_outputs": "capture_32_memory_outputs",
+              "parameters": "capture_17_parameters",
               "phase_irqs": [
                 {
                   "core": 0,
@@ -2186,6 +2218,21 @@
               "gpio": "serial_gpio",
               "release": "shutter_release"
             }
+          },
+          {
+            "boot_entries": [
+              "rom",
+              "loader"
+            ],
+            "dependencies": [
+              "serial_gpio"
+            ],
+            "name": "encoder_command_dial",
+            "windows": [],
+            "model": {
+              "kind": "encoder",
+              "gpio": "serial_gpio"
+            }
           }
         ],
         "schema": 1,
@@ -2272,6 +2319,21 @@
         },
         "dram_phy": {
           "kind": "dram-phy"
+        },
+        "encoder_command_dial": {
+          "kind": "encoder",
+          "pins": [
+            {
+              "port": 3,
+              "pin": 8
+            },
+            {
+              "port": 3,
+              "pin": 9
+            }
+          ],
+          "phase_ticks": 120000,
+          "rest_phase": 3
         },
         "face_detector": {
           "kind": "face-detector",
@@ -2572,7 +2634,7 @@
         },
         "serial_audio_transmitter": {
           "kind": "serial-audio-transmitter",
-          "ram_bytes": 536870912,
+          "ram_bytes": 1073676288,
           "max_transfer_bytes": 1048576,
           "ticks_per_byte": 64,
           "minimum_ticks": 1000
@@ -2581,14 +2643,14 @@
           "kind": "gpio",
           "input_levels": [
             3630,
-            0,
+            16,
             4608,
-            845,
+            1869,
             32,
             0,
             0,
             0,
-            24584,
+            24588,
             0,
             0,
             0,
