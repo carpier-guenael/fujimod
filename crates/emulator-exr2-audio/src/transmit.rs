@@ -70,7 +70,7 @@ impl Transmitter {
         routes: IrqRoutes,
     ) -> Result<Self, String> {
         if options.ram_bytes == 0
-            || options.ram_bytes > 0x20000000
+            || options.ram_bytes > 0x40000000
             || options.max_transfer_bytes == 0
             || u64::from(options.max_transfer_bytes) > options.ram_bytes
             || options.ticks_per_byte == 0

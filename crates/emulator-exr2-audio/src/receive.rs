@@ -48,7 +48,7 @@ pub struct Receiver {
 impl Receiver {
     pub fn new(options: Options, routes: IrqRoutes) -> Result<Self, String> {
         if options.ram_bytes == 0
-            || options.ram_bytes > 0x20000000
+            || options.ram_bytes > 0x40000000
             || options.max_transfer_bytes == 0
             || u64::from(options.max_transfer_bytes) > options.ram_bytes
             || options.ticks_per_second == 0
@@ -98,7 +98,10 @@ impl Receiver {
             || physical + u64::from(bytes) > self.options.ram_bytes
             || !matches!(source, 0xfffa0020 | 0xfffa1020)
         {
-            return Err("unsupported serial-audio receive descriptor".into());
+            return Err(format!(
+                "unsupported serial-audio receive descriptor: source {source:#x}, destination {destination:#x}, {bytes} bytes, configuration {:#x}",
+                self.word(0x2c)
+            ));
         }
         Ok((source, destination, bytes as usize))
     }
